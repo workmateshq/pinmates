@@ -25,7 +25,8 @@ export const PIN_ROW = PIN_SPACING * Math.sqrt(3) / 2;
 /** the pin deck ends 34 3/16 in past the head pin, then the pit */
 export const DECK_END_Z = HEAD_PIN_Z - 34.1875 * IN;
 export const PIT_BACK_Z = DECK_END_Z - 0.78;
-export const PIT_FLOOR_Y = -0.26;
+/** deep enough that pins knocked into the pit drop out of sight behind the deck */
+export const PIT_FLOOR_Y = -0.6;
 /** the oil pattern: the ball skids through the first 40 ft, then hooks */
 export const OIL_END_Z = -40 * FT;
 /** the kickbacks (side boards at the pins) start a little before the head pin */
@@ -41,7 +42,8 @@ export const BALL_RG = 0.0655;
 
 export const PIN_H = 15 * IN;
 export const PIN_MASS = 1.53;
-export const PIN_CG = 0.145;
+/** centre of mass above the base: a touch lower than a real pin's 0.145, so they're steadier */
+export const PIN_CG = 0.128;
 /** principal inertias about the CG (across, along the pin's axis) */
 export const PIN_I_ACROSS = 0.0125;
 export const PIN_I_AXIS = 0.0022;

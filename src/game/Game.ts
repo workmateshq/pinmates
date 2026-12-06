@@ -8,12 +8,12 @@
  */
 import * as THREE from 'three';
 import {
-  BALL_R, COUNTDOWN, FULL_RACK, HAND_X, HAND_Z, HEAD_PIN_Z, LANE_W, LANES, PIN_SPOTS, laneX,
+  BALL_R, RETURN_Z, FULL_RACK, HAND_X, HAND_Z, HEAD_PIN_Z, LANE_W, LANES, PIN_SPOTS, laneX,
 } from './consts';
 import type { Lane } from './Lane';
 import { Sheet, type Rack } from './Sheet';
-import type { World } from './World';
-import { Sfx, setFar } from '../audio/Sfx';
+import type { World, Spare } from './World';
+import { Sfx, setFar, type PinHit } from '../audio/Sfx';
 import { Music } from '../audio/Music';
 import { online, avatarUrl, type RollMsg, type ShotMsg } from '../net/Online';
 import { PIN_NAMES, type RoomPlayer } from '../net/Room';
@@ -52,6 +52,8 @@ const ADJ = [[1, 2], [0, 2, 3, 4], [0, 1, 4, 5], [1, 4, 6, 7], [1, 2, 3, 5, 7, 8
 const _ndc = new THREE.Vector2();
 const _ray = new THREE.Raycaster();
 const _hit = new THREE.Vector3();
+const _retPt = new THREE.Vector3();
+const _lift = new THREE.Vector3(0, 0.14, 0);
 const _plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -HAND_Z);
 
 function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) * 1.15; }
@@ -90,7 +92,11 @@ export class Game {
   private held = false;
   private sticky = false;
   private peakVy = 0;
-  private samples: { t: number; x: number; y: number }[] = [];
+  private samples: { t: number; x: number; y: number; hx: number }[] = [];
+  private pointer = new THREE.Vector2();
+  /** this press picked the ball up (so letting go over the return doesn't put it straight back) */
+  private justPicked = false;
+  private hoverSpare: Spare | null = null;
   private down: { x: number; y: number; t: number } | null = null;
   private toldWaiting = false;
   /** last throw, for the test harness */
@@ -113,6 +119,13 @@ export class Game {
       const pinInvolved = a?.kind === 'pin' || b?.kind === 'pin';
       if (!pinInvolved) return;
       const lane = this.world.lanes[tag.lane];
+      const pinTag = a?.kind === 'pin' ? a : b;
+      let kind: PinHit = 'deck';
+      if (byBall) kind = 'ball';
+      else if (a?.kind === 'pin' && b?.kind === 'pin') kind = 'pin';
+      else if (pinTag && lane.pins[pinTag.index].body.translation().y < -0.08) kind = 'pit';
+      const key = `${a?.kind}${a?.lane}.${a?.index}-${b?.kind}${b?.lane}.${b?.index}`;
+      this.atVolume(lane, () => Sfx.pin(force, kind, key));
       if (byBall && lane.index === this.world.mine && force > 1500) this.world.bump(0.18);
     };
     const el = world.renderer.domElement;
@@ -120,6 +133,7 @@ export class Game {
     addEventListener('pointermove', (e) => this.pointerMove(e));
     addEventListener('pointerup', (e) => this.pointerUp(e));
     addEventListener('pointercancel', () => this.cancelHold());
+    addEventListener('keydown', (e) => { if (e.key === 'Escape') this.cancelHold(); });
     online.onShot = (m) => this.remoteShot(m);
     online.onRoll = (m) => this.remoteRoll(m);
     this.setupSolo('');
@@ -196,12 +210,15 @@ export class Game {
 
   // ---------------------------------------------------------------- game flow
 
+  /** start a game: straight in, no countdown (real bowling doesn't have one) */
   startCountdown() {
     this.resetLanes();
     this.toldWaiting = false;
-    this.countdown = COUNTDOWN;
-    this.lastBeep = COUNTDOWN + 1;
-    this.phase = 'countdown';
+    this.countdown = 0;
+    this.lastBeep = 0;
+    this.phase = 'playing';
+    this.playT = 0;
+    for (const s of this.seats) if (s.kind !== 'empty') this.world.leds[s.lane.index].say("LET'S BOWL", 'green', 2.2);
     this.world.camMode = 'approach';
     Music.nextRound();
     online.roundLive = this.online;
@@ -266,7 +283,7 @@ export class Game {
     this.call(s, knocked, firstBall, left, rack);
   }
 
-  /** the call: on the lane's LED screen, and for your own lane a toast and a jingle */
+  /** the call: the lane's LED screen announces it (and your own lane gets a jingle) */
   private call(s: Seat, knocked: number, firstBall: boolean, left: number, rack: Rack) {
     const led = this.world.leds[s.lane.index];
     const me = s.kind === 'me';
@@ -276,25 +293,23 @@ export class Game {
       const w = s.streak < words.length ? words[s.streak] : `${s.streak}-BAGGER!`;
       led.say(w, 'rainbow', 3.4, true);
       if (s.streak === 1 && Math.random() < 0.5) led.say(['BOOM!', 'NAILED IT', 'KABOOM!', 'PERFECT'][Math.floor(Math.random() * 4)], 'pink', 1.8);
-      if (me) { this.onToast(w, true); Sfx.strike(); this.world.bump(0.35); }
+      if (me) { Sfx.strike(); this.world.bump(0.35); }
     } else {
       s.streak = 0;
       if (!firstBall && left === 0) {
         led.say('SPARE!', 'green', 2.8, true);
-        if (me) { this.onToast('SPARE!', true); Sfx.spare(); }
+        if (me) Sfx.spare();
       } else if (knocked === 0) {
         const g = s.lane.gutter;
         led.say(g ? 'GUTTER BALL' : 'MISS', 'red', g ? 3 : 2);
-        if (me) { this.onToast(g ? 'GUTTER' : 'MISS'); if (g) Sfx.gutter(); }
+        if (me && g) Sfx.gutter();
       } else if (firstBall && isSplit(left)) {
         led.say('SPLIT!', 'pink', 2.4);
         led.say(`${knocked} PINS`, 'amber', 1.6);
-        if (me) this.onToast(`${knocked} · SPLIT`);
       } else {
         led.say(knocked === 1 ? '1 PIN' : `${knocked} PINS`, 'amber', 2.2);
         if (firstBall && knocked === 9) led.say('SO CLOSE', 'blue', 1.6);
         else if (firstBall && left) led.say('PICK IT UP', 'blue', 1.6);
-        if (me) this.onToast(String(knocked));
       }
     }
     if (rack === 'done') led.say(`FINAL ${s.sheet.total}`, 'blue', 4);
@@ -340,43 +355,86 @@ export class Game {
     const me = this.me;
     if (!me) return;
     if (!this.held) {
+      // a house ball you're pointing at: it becomes yours
+      // (only if it's nearer the pointer than your own ball)
+      const sp = this.spareUnder(e.clientX, e.clientY);
+      const ray = this.rayAt(e.clientX, e.clientY);
+      if (sp && me.lane.canBowl && ray.distanceSqToPoint(sp.slot) < ray.distanceSqToPoint(me.lane.ballPos)) { me.lane.swapBall(sp); this.onToast(`${me.lane.lb} LB BALL`); }
       if (!me.lane.take()) return;
       Sfx.pickup();
       this.held = true;
+      this.justPicked = true;
+    } else {
+      this.justPicked = false;
       me.lane.hover = false;
+      this.world.renderer.domElement.style.cursor = 'grabbing';
     }
     // a press (with the ball just picked up, or already in hand) starts a swing
     this.sticky = false;
     this.peakVy = 0;
     this.down = { x: e.clientX, y: e.clientY, t: now };
-    this.samples = [{ t: now, x: e.clientX, y: e.clientY }];
     this.placeHand(e.clientX, e.clientY);
+    this.samples = [{ t: now, x: e.clientX, y: e.clientY, hx: me.lane.hand.x }];
   }
 
   private pointerMove(e: PointerEvent) {
+    this.pointer.set(e.clientX, e.clientY);
     if (!this.held) { this.hoverBall(e.clientX, e.clientY); return; }
+    this.placeHand(e.clientX, e.clientY);
     if (this.down) {
       const now = performance.now();
-      this.samples.push({ t: now, x: e.clientX, y: e.clientY });
-      while (this.samples.length > 2 && now - this.samples[0].t > 700) this.samples.shift();
+      this.samples.push({ t: now, x: e.clientX, y: e.clientY, hx: this.me!.lane.hand.x });
+      while (this.samples.length > 2 && now - this.samples[0].t > 900) this.samples.shift();
       this.peakVy = Math.max(this.peakVy, this.flickSpeed(now, 80));
     }
-    this.placeHand(e.clientX, e.clientY);
   }
 
-  /** light up your ball on the return when the pointer's over it */
+  private rayAt(px: number, py: number) {
+    _ndc.set((px / innerWidth) * 2 - 1, -(py / innerHeight) * 2 + 1);
+    _ray.setFromCamera(_ndc, this.world.camera);
+    return _ray.ray;
+  }
+
+  /** a house ball on your return under the pointer */
+  private spareUnder(px: number, py: number) {
+    const me = this.me;
+    if (!me || !me.lane.canBowl) return null;
+    const pair = Math.floor(me.lane.index / 2);
+    const ray = this.rayAt(px, py);
+    let best: Spare | null = null, bd = (BALL_R * 1.6) ** 2;
+    for (const sp of this.world.spares) {
+      if (sp.pair !== pair) continue;
+      const d = ray.distanceSqToPoint(sp.slot);
+      if (d < bd) { bd = d; best = sp; }
+    }
+    return best;
+  }
+
+  /** is the pointer over your ball return? (to put a ball back) */
+  private overReturn(px: number, py: number) {
+    const me = this.me;
+    if (!me) return false;
+    const pair = Math.floor(me.lane.index / 2);
+    _retPt.set(this.world.returnX(pair), 0.68, RETURN_Z + 0.35);
+    return this.rayAt(px, py).distanceSqToPoint(_retPt) < 0.42 * 0.42;
+  }
+
+  /** light up the ball under the pointer: yours, or a house ball you could swap to */
   private hoverBall(px: number, py: number) {
     const me = this.me;
     if (!me) return;
     const lane = me.lane;
     let over = false;
+    this.hoverSpare = null;
     if (this.phase === 'playing' && lane.canBowl) {
-      _ndc.set((px / innerWidth) * 2 - 1, -(py / innerHeight) * 2 + 1);
-      _ray.setFromCamera(_ndc, this.world.camera);
-      over = _ray.ray.distanceSqToPoint(lane.ballPos) < (BALL_R * 1.8) ** 2;
+      const ray = this.rayAt(px, py);
+      const dMine = ray.distanceSqToPoint(lane.ballPos);
+      const sp = this.spareUnder(px, py);
+      if (sp && ray.distanceSqToPoint(sp.slot) < dMine) this.hoverSpare = sp;
+      else over = dMine < (BALL_R * 1.8) ** 2;
     }
     lane.hover = over;
-    this.world.renderer.domElement.style.cursor = over ? 'grab' : '';
+    this.world.renderer.domElement.style.cursor = over || this.hoverSpare ? 'grab' : '';
   }
 
   private flickSpeed(now: number, ms: number) {
@@ -390,6 +448,11 @@ export class Game {
   /** the held ball sits under the pointer, on an upright plane in front of you */
   private placeHand(px: number, py: number) {
     const lane = this.me!.lane;
+    // over the return: the ball hovers over its slot, to be put back
+    if (this.overReturn(px, py)) {
+      lane.hand.copy(lane.rackPos).add(_lift);
+      return;
+    }
     _ndc.set((px / innerWidth) * 2 - 1, -(py / innerHeight) * 2 + 1);
     _ray.setFromCamera(_ndc, this.world.camera);
     if (!_ray.ray.intersectPlane(_plane, _hit)) return;
@@ -402,11 +465,7 @@ export class Game {
   }
 
   private cancelHold() {
-    if (!this.held) return;
-    this.me?.lane.putBack();
-    this.held = false;
-    this.sticky = false;
-    this.down = null;
+    if (this.held) this.putBack();
   }
 
   private pointerUp(e: PointerEvent) {
@@ -415,44 +474,71 @@ export class Game {
   }
 
   /**
-   * Let go. If you swung it up the screen at all, it's bowled: how fast (the
-   * quickest part of the swing) and how far set its speed, which way the swing
-   * leaned its angle, and a curve in it (bowed out to the right, like a hand
-   * coming round the ball) puts hook on it. Anything else (a click, a drag
-   * sideways) keeps the ball in your hand, following the pointer, for the
-   * next swing.
+   * Let go. A swing up the screen bowls the ball:
+   * - speed: how quickly you swung (the average of the swing, with a little
+   *   of its fastest moment), mapped onto real bowling speeds, 5-9.4 m/s;
+   * - start: where the ball was across the lane when the swing began;
+   * - angle: which way the whole swing leaned (small: a bowling lane is long);
+   * - hook: a curve in the swing, bowed out to the right like a hand coming
+   *   round the ball.
+   * Letting go over the ball return puts the ball back. Anything else (a
+   * click, a drag sideways) keeps it in your hand for the next swing.
    */
   private release(now: number, x: number, y: number) {
     const me = this.me;
     if (!me || !this.down) return;
-    this.samples.push({ t: now, x, y });
+    this.samples.push({ t: now, x, y, hx: me.lane.hand.x });
     const H = innerHeight;
-    const totalUp = (this.down.y - y) / H;
-    const vy = Math.max(this.peakVy, this.flickSpeed(now, 100));
-    const down = this.down;
     this.down = null;
-    if (totalUp < 0.04 || vy < 0.15) { this.sticky = true; return; }
+    // the swing starts at its lowest point
+    let lo = 0;
+    for (let i = 1; i < this.samples.length; i++) if (this.samples[i].y >= this.samples[lo].y) lo = i;
+    const st = this.samples[lo];
+    const up = (st.y - y) / H;
+    const secs = Math.max(0.05, (now - st.t) / 1000);
+    // let go over the ball return: it goes back in its slot (unless this very
+    // press just picked it up there and never moved: that's a pick-up click)
+    const carried = Math.hypot(x - this.samples[0].x, y - this.samples[0].y) / H > 0.03;
+    if (this.overReturn(x, y) && (!this.justPicked || carried)) { this.putBack(); return; }
+    if (up < 0.05) {
+      this.sticky = true;
+      return;
+    }
     this.held = false;
     this.sticky = false;
+    this.world.renderer.domElement.style.cursor = '';
 
-    // the curve: furthest the path bows from the straight line start-to-end
-    const s0 = this.samples[0], s1 = this.samples[this.samples.length - 1];
+    const avg = up / secs;
+    const power = THREE.MathUtils.clamp(0.75 * (avg / IDEAL_SWIPE) + 0.25 * (Math.min(this.peakVy, 6) / (IDEAL_SWIPE * 1.6)), 0, 1.6);
+    const speed = THREE.MathUtils.clamp(5.0 + 2.75 * power, 5.0, 9.4);
+    const lean = (x - st.x) / Math.max(1, st.y - y);
+    const leanD = Math.abs(lean) < 0.12 ? 0 : lean - Math.sign(lean) * 0.12;
+    const angle = THREE.MathUtils.clamp(leanD * 0.045, -0.03, 0.03);
+
+    // the curve: furthest the swing bows from the straight line start-to-end
+    const sw = this.samples.slice(lo);
+    const s0 = sw[0], s1 = sw[sw.length - 1];
     let dev = 0;
     if (Math.abs(s1.y - s0.y) > 4) {
-      for (const p of this.samples) {
+      for (const p of sw) {
         const k = (p.y - s0.y) / (s1.y - s0.y);
         if (k < 0.05 || k > 0.95) continue;
         const d = (p.x - (s0.x + (s1.x - s0.x) * k)) / H;
         if (Math.abs(d) > Math.abs(dev)) dev = d;
       }
     }
-    const hook = Math.abs(dev) < 0.015 ? 0 : THREE.MathUtils.clamp((dev - Math.sign(dev) * 0.015) * 9, -1, 1);
-    const power = 0.6 * (vy / IDEAL_SWIPE) + 0.4 * (totalUp / IDEAL_DRAG);
-    const speed = THREE.MathUtils.clamp(7.8 * Math.pow(Math.max(0.3, power), 0.5), 4.2, 10.5);
-    const lean = (x - down.x) / Math.max(1, down.y - y);
-    const angle = THREE.MathUtils.clamp(lean * 0.06, -0.055, 0.055);
+    const hook = Math.abs(dev) < 0.02 ? 0 : THREE.MathUtils.clamp((dev - Math.sign(dev) * 0.02) * 8, -1, 1);
     this.lastThrow = { speed, angle, hook, power };
-    this.bowlFrom(me, me.lane.hand.x, speed, angle, hook);
+    this.bowlFrom(me, st.hx, speed, angle, hook);
+  }
+
+  private putBack() {
+    this.me?.lane.putBack();
+    this.held = false;
+    this.sticky = false;
+    this.down = null;
+    this.world.renderer.domElement.style.cursor = '';
+    this.hoverBall(this.pointer.x, this.pointer.y);
   }
 
   /** start a ball: from `x` at the foul line, at `speed` and `angle`, with `hook` (-1..1, + hooks left) */
@@ -523,8 +609,11 @@ export class Game {
       if (this.overT > 2.6 && this.overT - dt <= 2.6) this.finish();
     }
 
+    const meSeat = this.me;
+    const myFrame = !meSeat || meSeat.sheet.done ? Infinity : meSeat.sheet.position.frame;
     for (const s of this.seats) {
-      if (s.kind === 'bot' && this.phase === 'playing' && s.lane.canBowl && !s.sheet.done) {
+      // a CPU keeps pace with you: it never starts a frame you haven't reached
+      if (s.kind === 'bot' && this.phase === 'playing' && s.lane.canBowl && !s.sheet.done && s.sheet.position.frame <= myFrame) {
         s.wait ??= 1.4 + Math.random() * 1.8;
         s.wait -= dt;
         if (s.wait <= 0) { s.wait = undefined; this.bot(s); }
@@ -537,13 +626,22 @@ export class Game {
     }
 
     for (const l of this.world.lanes) l.beckon = this.phase === 'playing' && !!this.me && l === this.me.lane && !this.held;
+    // house balls: lift and glow under the pointer
+    for (const sp of this.world.spares) {
+      const want = sp === this.hoverSpare && !this.held ? 1 : 0;
+      sp.hoverK += (want - sp.hoverK) * Math.min(1, dt * 14);
+      sp.mesh.position.copy(sp.slot);
+      sp.mesh.position.y += sp.hoverK * 0.035;
+      sp.mesh.rotation.y += dt * sp.hoverK * 2.5;
+      (sp.mesh.material as THREE.MeshPhysicalMaterial).emissiveIntensity = sp.hoverK * 0.75;
+    }
     this.world.phys.step(dt);
     for (const l of this.world.lanes) l.update(dt);
 
     // the camera: down the lane with your ball, watch the pins, back for the next
     const mine = this.world.myLane;
     if (mine.state === 'swing' || mine.state === 'rolling') this.world.camMode = 'follow';
-    else if (mine.state === 'settled' || mine.state === 'sweep' || (mine.ballMode !== 'rack' && mine.ballMode !== 'hand' && mine.state !== 'off')) this.world.camMode = 'pins';
+    else if (mine.state === 'settled' || mine.state === 'sweep' || (mine.state === 'ready' && mine.ballMode === 'gone')) this.world.camMode = 'pins';
     else this.world.camMode = 'approach';
 
     // the rumble: your ball loud, the neighbours' quieter

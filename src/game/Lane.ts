@@ -50,10 +50,16 @@ const _qUp = new THREE.Quaternion();
 const STAND_COS = Math.cos(THREE.MathUtils.degToRad(11));
 
 const BAR_UP = 1.02;
-const BAR_Z0 = HEAD_PIN_Z + 0.34;
-const BAR_Z1 = DECK_END_Z - 0.28;
-const LIFT = 0.24;
-const SWEEP_TIME = 2.75;
+/** the bar drops at the very front of the deck (just behind the LED screens), so nothing's ahead of it */
+const BAR_Z0 = HEAD_PIN_Z + 0.8;
+/** a pin further up the lane than this is out of play */
+const DEAD_Z = BAR_Z0 - 0.06;
+/** the bar finishes with its face past the deck edge, so whatever it pushed tips into the pit */
+const BAR_Z1 = DECK_END_Z - 0.06;
+/** how high the table lifts the standing pins: well clear of the sweep bar */
+const LIFT = 0.3;
+const SWEEP_TIME = 2.8;
+const BAR_Y = 0.105;
 /** seconds from the ball dropping into the pit to it rolling back onto the rack */
 const RETURN_DELAY = 2.6;
 const RETURN_ROLL = 0.85;
@@ -92,6 +98,10 @@ export class Lane {
   private sweepKeep = 0;
   private sweepThen: LaneState = 'ready';
   private ballSpin = 0;
+  /** standing pins held still until a ball is about to arrive */
+  private pinsLocked = true;
+  /** the ball's weight (lb): 14 for the lane's own, house balls 12 or 16 */
+  lb = 14;
   /** the pointer is over this ball on the return (yours, ready to pick up) */
   hover = false;
   /** your ball, waiting for you: it glows a little */
@@ -116,8 +126,8 @@ export class Lane {
         RAPIER.RigidBodyDesc.dynamic()
           .setTranslation(x0 + sx, 0.0005, sz)
           .setAdditionalMassProperties(PIN_MASS, { x: 0, y: PIN_CG, z: 0 }, { x: PIN_I_ACROSS, y: PIN_I_AXIS, z: PIN_I_ACROSS }, UPRIGHT)
-          .setLinearDamping(0.06)
-          .setAngularDamping(0.32)
+          .setLinearDamping(0.03)
+          .setAngularDamping(0.12)
           .setCanSleep(true),
       );
       for (const h of hulls) {
@@ -174,6 +184,19 @@ export class Lane {
     // only trembling is stopped and put to sleep. A pin that's genuinely
     // wobbling from a hit leans or moves more than this, and plays out.
     phys.before.push(() => {
+      // while the sweep bar is moving, every pin left on the deck stays awake,
+      // so the bar shoves it (a sleeping body lets a moving kinematic pass through)
+      if (this.sweepT >= 0) {
+        if (this.sweepT < 1.65) for (const p of this.pins) if (p.live && !p.kept && p.body.isEnabled()) p.body.wakeUp();
+        return;
+      }
+      // Standing pins are out of the simulation (rock solid) until a ball is
+      // about to reach them: then they come in, upright and still on their
+      // spots, a moment before it hits.
+      if (this.pinsLocked) {
+        if (this.ballMode === 'lane' && this.ball.translation().z < HEAD_PIN_Z + 1.4) this.unlockPins();
+        return;
+      }
       for (const p of this.pins) {
         const b = p.body;
         if (!p.live || p.kept || b.isSleeping() || !b.isEnabled()) continue;
@@ -190,11 +213,46 @@ export class Lane {
       }
     });
 
+    // Hard limits, so a pin can never go somewhere a real one couldn't: no
+    // faster than a pin is ever knocked (about 10 m/s), and a pin that ends up
+    // back up the lane, in front of where the sweep bar drops, is out of play:
+    // gone, and down.
+    phys.before.push(() => {
+      for (const p of this.pins) {
+        const b = p.body;
+        if (!p.live || p.kept || !b.isEnabled() || b.isSleeping()) continue;
+        const v = b.linvel();
+        const sp = Math.hypot(v.x, v.y, v.z);
+        if (sp > 10) b.setLinvel({ x: v.x * 10 / sp, y: v.y * 10 / sp, z: v.z * 10 / sp }, true);
+        const w = b.angvel();
+        const ws = Math.hypot(w.x, w.y, w.z);
+        if (ws > 50) b.setAngvel({ x: w.x * 50 / ws, y: w.y * 50 / ws, z: w.z * 50 / ws }, true);
+        if (b.translation().z > DEAD_Z) {
+          p.live = false;
+          b.setEnabled(false);
+          p.mesh.visible = false;
+          p.blob.visible = false;
+        }
+      }
+    });
+
     // --- the pinsetter's sweep bar (kinematic, so it really pushes the deadwood) and table
     const bw = LANE_W / 2 + GUTTER_W - 0.01;
     this.bar = w.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x0, BAR_UP, BAR_Z0));
     w.createCollider(RAPIER.ColliderDesc.cuboid(bw, 0.11, 0.025).setFriction(0.2), this.bar);
+    // blades that reach down into the gutters, so pins lying there get swept too
+    const blade = GUTTER_W / 2 - 0.012;
+    for (const sgn of [-1, 1]) {
+      // down to the bottom of the half-pipe (the gutter is GUTTER_R deep)
+      w.createCollider(RAPIER.ColliderDesc.cuboid(blade, 0.11, 0.025)
+        .setTranslation(sgn * (LANE_W / 2 + GUTTER_W / 2), -0.1, 0).setFriction(0.2), this.bar);
+    }
     this.barMesh = new THREE.Mesh(new THREE.BoxGeometry(bw * 2, 0.22, 0.05), sh.barMat);
+    for (const sgn of [-1, 1]) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(blade * 2, 0.22, 0.05), sh.barMat);
+      b.position.set(sgn * (LANE_W / 2 + GUTTER_W / 2), -0.1, 0);
+      this.barMesh.add(b);
+    }
     this.barMesh.position.set(x0, BAR_UP, BAR_Z0);
     this.group.add(this.barMesh);
     this.table = new THREE.Mesh(new THREE.BoxGeometry(LANE_W * 0.9, 0.05, 1.05), sh.tableMat);
@@ -233,6 +291,24 @@ export class Lane {
       if (on) p.body.sleep();
     });
     this.standingBefore = full ? FULL_RACK : keep;
+    // locked: standing pins are held out of the physics until a ball comes
+    this.pinsLocked = true;
+    for (const p of this.pins) if (p.live) p.body.setEnabled(false);
+  }
+
+  /** the ball's nearly there (or the sweep needs them): the standing pins become real pins */
+  private unlockPins() {
+    if (!this.pinsLocked) return;
+    this.pinsLocked = false;
+    this.pins.forEach((p, k) => {
+      if (!p.live || p.kept) return;
+      const [sx, sz] = PIN_SPOTS[k];
+      p.body.setEnabled(true);
+      p.body.setTranslation({ x: this.x0 + sx, y: 0, z: sz }, true);
+      p.body.setRotation(UPRIGHT, true);
+      p.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      p.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    });
   }
 
   /** a fresh game: full rack, ball back on the return */
@@ -278,6 +354,29 @@ export class Lane {
     this.ballMode = 'hand';
     this.tw.t = 0;
     return true;
+  }
+
+  /**
+   * Swap your ball (on the return) for a house ball: the house ball becomes
+   * the one you bowl, and yours stays where it sat on the tray.
+   */
+  swapBall(sp: { mesh: THREE.Mesh; lb: number; slot: THREE.Vector3 }) {
+    if (!this.canBowl) return;
+    const mat = this.ballMesh.material;
+    this.ballMesh.material = sp.mesh.material;
+    sp.mesh.material = mat;
+    [this.lb, sp.lb] = [sp.lb, this.lb];
+    const slot = sp.slot.clone();
+    const rot = this.ballMesh.rotation.clone();
+    this.ballMesh.rotation.copy(sp.mesh.rotation);
+    sp.mesh.rotation.copy(rot);
+    sp.slot.copy(this.rackPos);
+    sp.mesh.position.copy(this.rackPos);
+    this.ballMesh.position.copy(slot);
+    this.rackPos.copy(slot);
+    const m = this.lb * 0.4536;
+    const I = m * BALL_RG * BALL_RG;
+    this.ball.setAdditionalMassProperties(m, { x: 0, y: 0, z: 0 }, { x: I, y: I, z: I }, UPRIGHT, false);
   }
 
   /** put the held ball back on the return */
@@ -343,6 +442,7 @@ export class Lane {
     this.sweepFull = full;
     this.sweepKeep = full ? 0 : keep;
     this.sweepThen = then;
+    this.unlockPins();
     // The table carries the standing pins: their bodies switch off (so the
     // sweep can't touch them, and nothing can knock them while they hang),
     // and the meshes ride up with it. They're set down as fresh, sleeping pins.
@@ -353,6 +453,8 @@ export class Lane {
       p.fromQ.copy(p.mesh.quaternion);
       p.body.setEnabled(false);
     });
+    // the deadwood may be asleep: wake it, so the bar shoves it rather than passing through
+    for (const p of this.pins) if (p.live && !p.kept) p.body.wakeUp();
     // a stalled ball on the lane: the pinsetter's not going to reach it, it just goes back
     if (this.ballMode === 'lane') this.dropBall();
     this.onSweep();
@@ -368,45 +470,49 @@ export class Lane {
     const before = this.sweepT;
     this.sweepT += dt;
     const t = this.sweepT;
-    // the table comes down over the standing pins, and lifts them clear
+    // The timeline (seconds):
+    //   0.00-0.35  table down over the standing pins      (keep)
+    //   0.35-0.70  table lifts them clear                  (keep)
+    //   0.45-0.95  bar drops in front of the head pin (gently)
+    //   0.97-1.50  bar sweeps the deadwood into the pit
+    //   1.50-1.75  bar rises at the back; 1.75-2.05 it goes home, up
+    //   1.85-2.30  table sets the pins down (a fresh rack, or the kept ones)
+    //   2.35-2.80  table back up
     const keep = !this.sweepFull;
     const tableDown = PIN_H + 0.03;
-    let ty = BAR_UP + 0.1;
+    const up = BAR_UP + 0.1;
+    let ty: number;
     if (keep) {
-      ty = THREE.MathUtils.lerp(BAR_UP + 0.1, tableDown, seg(t, 0, 0.45));
-      ty += LIFT * seg(t, 0.5, 0.8);
-      ty -= LIFT * seg(t, 1.75, 2.2);
-      ty = THREE.MathUtils.lerp(ty, BAR_UP + 0.1, seg(t, 2.25, 2.7));
+      ty = THREE.MathUtils.lerp(up, tableDown, seg(t, 0, 0.35)) + LIFT * seg(t, 0.35, 0.7);
     } else {
-      ty = THREE.MathUtils.lerp(BAR_UP + 0.1, tableDown + LIFT, seg(t, 1.45, 1.75));
-      ty -= LIFT * seg(t, 1.8, 2.25);
-      ty = THREE.MathUtils.lerp(ty, BAR_UP + 0.1, seg(t, 2.3, 2.7));
+      ty = THREE.MathUtils.lerp(up, tableDown + LIFT, seg(t, 1.5, 1.8));
     }
+    ty -= LIFT * seg(t, 1.85, 2.3);
+    ty = THREE.MathUtils.lerp(ty, up, seg(t, 2.35, 2.8));
     this.table.position.y = ty;
     const pinBase = ty - tableDown;
 
-    // the bar: down in front of the deck, sweep back into the pit, up and home
-    const by = THREE.MathUtils.lerp(BAR_UP, 0.105, seg(t, 0.25, 0.6)) + (BAR_UP - 0.105) * seg(t, 1.4, 1.65);
-    const bz = THREE.MathUtils.lerp(BAR_Z0, BAR_Z1, seg(t, 0.75, 1.4)) - (BAR_Z1 - BAR_Z0) * seg(t, 1.65, 2.0);
+    const by = THREE.MathUtils.lerp(BAR_UP, BAR_Y, seg(t, 0.45, 0.95)) + (BAR_UP - BAR_Y) * seg(t, 1.5, 1.75);
+    const bz = THREE.MathUtils.lerp(BAR_Z0, BAR_Z1, seg(t, 0.97, 1.5)) - (BAR_Z1 - BAR_Z0) * seg(t, 1.75, 2.05);
     this.bar.setNextKinematicTranslation({ x: this.x0, y: by, z: bz });
 
     this.pins.forEach((p, k) => {
       if (!p.kept) return;
       // carried by the table: straightened up from where it stood, onto its spot
       const [sx, sz] = PIN_SPOTS[k];
-      const home = seg(t, 1.75, 2.2);
+      const home = seg(t, 1.85, 2.3);
       p.mesh.position.set(
         THREE.MathUtils.lerp(p.from.x, this.x0 + sx, home),
         Math.max(0, pinBase),
         THREE.MathUtils.lerp(p.from.z, sz, home),
       );
-      p.mesh.quaternion.slerpQuaternions(p.fromQ, _qUp, seg(t, 0.45, 0.8));
+      p.mesh.quaternion.slerpQuaternions(p.fromQ, _qUp, seg(t, 0.35, 0.7));
       p.blob.position.set(p.mesh.position.x, 0.0025, p.mesh.position.z);
       (p.blob.material as THREE.MeshBasicMaterial).opacity = 0.75 * Math.max(0, 1 - pinBase * 4);
     });
 
     // the deadwood is in the pit now: gone
-    if (before < 1.6 && t >= 1.6) {
+    if (before < 1.62 && t >= 1.62) {
       for (const p of this.pins) if (!p.kept && p.live) { p.live = false; p.body.setEnabled(false); p.mesh.visible = false; p.blob.visible = false; }
       if (this.sweepFull) {
         // a fresh rack, held up in the table
@@ -418,7 +524,7 @@ export class Lane {
         });
       }
     }
-    if (t >= 2.25 && before < 2.25) {
+    if (t >= 2.3 && before < 2.3) {
       // set down: upright, still, back to being ordinary pins
       this.rack(false, this.sweepFull ? FULL_RACK : this.sweepKeep);
     }

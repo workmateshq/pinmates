@@ -73,9 +73,9 @@ html, body {
 .hm-btn.off { opacity: 0.5; pointer-events: none; }
 
 /* code + join, one pill */
-.hm-join { display: flex; border-radius: 8px; overflow: hidden; border: 1px solid rgba(130, 180, 255, 0.35); }
-.hm-join .hm-input { border: 0; border-radius: 0; width: 42%; letter-spacing: 0.3em; text-transform: uppercase; }
-.hm-join .hm-btn { border: 0; border-radius: 0; flex: 1; border-left: 1px solid rgba(130, 180, 255, 0.35); }
+.hm-join { display: grid; grid-template-columns: 1fr 1fr; border-radius: 8px; overflow: hidden; border: 1px solid rgba(130, 180, 255, 0.35); }
+.hm-join .hm-input { border: 0; border-radius: 0; width: 100%; min-width: 0; letter-spacing: 0.3em; text-transform: uppercase; }
+.hm-join .hm-btn { border: 0; border-radius: 0; border-left: 1px solid rgba(130, 180, 255, 0.35); }
 .hm-status { min-height: 18px; font-size: 13px; color: #9fb4dd; }
 .hm-status.err { color: #ff8b97; }
 
@@ -186,40 +186,48 @@ html, body {
 }
 .hm-tip.on { opacity: 1; }
 
-/* --- Pinmates: neon restyle ------------------------------------------------- */
-html, body { background: #04030a; }
-.hm-screen { background: radial-gradient(ellipse at 50% 40%, rgba(40, 10, 52, 0.5), rgba(3, 2, 10, 0.86)); }
+/* --- Pinmates: golden neon, like the ceiling lights and the logo ------------- */
+html, body { background: #050403; }
+.hm-screen { background: radial-gradient(ellipse at 50% 40%, rgba(48, 32, 6, 0.5), rgba(4, 3, 1, 0.88)); }
 .hm-panel {
-  background: linear-gradient(180deg, rgba(34, 18, 60, 0.82), rgba(10, 8, 24, 0.9));
-  border-color: rgba(255, 90, 190, 0.32);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6), 0 0 40px rgba(255, 63, 164, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: linear-gradient(180deg, rgba(40, 28, 8, 0.84), rgba(12, 9, 3, 0.92));
+  border-color: rgba(255, 201, 90, 0.4);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6), 0 0 40px rgba(255, 190, 70, 0.14), inset 0 1px 0 rgba(255, 236, 190, 0.1);
 }
-.hm-logo { filter: drop-shadow(0 0 22px rgba(255, 63, 164, 0.4)); }
-.hm-tag { color: #d6c8f2; }
-.hm-hint { color: #9fe8c0; }
-.hm-btn { background: rgba(90, 50, 160, 0.42); border-color: rgba(190, 150, 255, 0.35); }
-.hm-btn:hover { background: rgba(120, 70, 200, 0.55); }
+.hm-logo { filter: drop-shadow(0 0 22px rgba(255, 196, 80, 0.45)); }
+.hm-tag { color: #f2dfb4; }
+.hm-hint { color: #ffd597; text-shadow: 0 0 10px rgba(255, 190, 70, 0.45); }
+.hm-status { color: #d8c08e; }
+.hm-btn { color: #fff4dc; background: rgba(120, 84, 20, 0.42); border-color: rgba(255, 210, 120, 0.38); }
+.hm-btn:hover { background: rgba(160, 112, 26, 0.55); box-shadow: 0 0 16px rgba(255, 190, 70, 0.25); }
 .hm-btn.primary {
-  background: linear-gradient(180deg, #ff5cb4, #e0207f); border-color: #ffa3d6;
-  box-shadow: 0 6px 22px rgba(255, 63, 164, 0.45);
+  color: #2a1a00; text-shadow: 0 1px 0 rgba(255, 240, 200, 0.5);
+  background: linear-gradient(180deg, #ffe08a, #f5b52e); border-color: #fff0c2;
+  box-shadow: 0 0 22px rgba(255, 196, 70, 0.55), 0 6px 22px rgba(255, 170, 40, 0.3);
 }
-.hm-btn.primary:hover { background: linear-gradient(180deg, #ff74c0, #f02a8c); }
-.hm-btn.waiting { background: rgba(90, 50, 140, 0.5); border-color: rgba(190, 150, 255, 0.3); }
-.hm-join { border-color: rgba(190, 150, 255, 0.35); }
-.hm-join .hm-btn { border-left-color: rgba(190, 150, 255, 0.35); }
-.hm-input { border-color: rgba(190, 150, 255, 0.35); background: rgba(10, 6, 24, 0.7); }
-.hm-input:focus { border-color: #ff7cc4; box-shadow: 0 0 0 3px rgba(255, 63, 164, 0.25); }
-.hm-head .code { color: #39ff88; text-shadow: 0 0 12px rgba(57, 255, 136, 0.5); }
-.hm-slot.you { background: rgba(120, 40, 120, 0.35); }
-.hm-title { color: #39ff88; text-shadow: 0 0 18px rgba(57, 255, 136, 0.45); }
-.hm-res.me { background: rgba(160, 40, 120, 0.4); border-color: rgba(255, 140, 210, 0.5); }
-.hm-res .s { color: #39ff88; }
-.hm-toast { text-shadow: 0 0 24px rgba(255, 63, 164, 0.85), 0 4px 0 rgba(30, 6, 30, 0.6); }
-.hm-toast.big { color: #ffffff; text-shadow: 0 0 30px #ff3fa4, 0 0 60px rgba(63, 182, 255, 0.7), 0 6px 0 rgba(40, 0, 40, 0.5); }
+.hm-btn.primary:hover { background: linear-gradient(180deg, #ffe9a6, #ffc23f); }
+.hm-btn.waiting { color: #fff4dc; background: rgba(110, 80, 24, 0.5); border-color: rgba(255, 210, 120, 0.3); text-shadow: none; }
+.hm-join { border-color: rgba(255, 210, 120, 0.38); }
+.hm-join .hm-btn { border-left-color: rgba(255, 210, 120, 0.38); }
+.hm-input { border-color: rgba(255, 210, 120, 0.38); background: rgba(16, 11, 3, 0.75); }
+.hm-input:focus { border-color: #ffd36b; box-shadow: 0 0 0 3px rgba(255, 196, 70, 0.28); }
+.hm-head .lbl, .hm-slot .t, .hm-res .n small { color: #cdb27a; }
+.hm-head .code { color: #ffd36b; text-shadow: 0 0 12px rgba(255, 196, 70, 0.6); }
+.hm-slot { background: rgba(20, 14, 4, 0.6); border-color: rgba(255, 210, 120, 0.16); }
+.hm-slot.you { background: rgba(130, 92, 20, 0.35); }
+.hm-note, .hm-best { color: #d8c08e; }
+.hm-title { color: #ffd36b; text-shadow: 0 0 18px rgba(255, 196, 70, 0.55); }
+.hm-res { background: rgba(20, 14, 4, 0.6); }
+.hm-res.me { background: rgba(140, 98, 22, 0.42); border-color: rgba(255, 215, 130, 0.55); }
+.hm-res .rk { color: #cdb27a; }
+.hm-res .s { color: #ffd36b; text-shadow: 0 0 10px rgba(255, 196, 70, 0.45); }
+.hm-toast { text-shadow: 0 0 24px rgba(255, 190, 70, 0.85), 0 4px 0 rgba(30, 20, 0, 0.6); }
+.hm-toast.big { color: #fff6de; text-shadow: 0 0 30px #ffc23f, 0 6px 0 rgba(40, 24, 0, 0.5); }
 .hm-sound-btn {
-  background: linear-gradient(180deg, rgba(110, 50, 170, 0.85), rgba(30, 12, 60, 0.92));
-  border-color: rgba(200, 150, 255, 0.45); color: #f0e0ff;
+  background: linear-gradient(180deg, rgba(140, 98, 22, 0.85), rgba(36, 24, 4, 0.92));
+  border-color: rgba(255, 215, 130, 0.5); color: #fff0c8;
 }
+.hm-sound-btn:focus-visible { outline-color: #ffd36b; }
 
 /* the live score sheets, top centre */
 .pm-sheets {

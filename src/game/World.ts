@@ -34,6 +34,9 @@ const PINS_CAM_Z = HEAD_PIN_Z + 4.8;
 
 const css = (n: number) => '#' + n.toString(16).padStart(6, '0');
 
+/** a spare house ball sitting on a return */
+export interface Spare { mesh: THREE.Mesh; lb: number; pair: number; slot: THREE.Vector3; hoverK: number }
+
 export type CamMode = 'approach' | 'follow' | 'pins';
 
 /** Unity-style critically damped smoothing, per component */
@@ -104,6 +107,8 @@ export class World {
   readonly phys = new Phys();
   readonly lanes: Lane[] = [];
   readonly leds: LedScreen[] = [];
+  /** house balls on the returns you can swap yours for */
+  readonly spares: Spare[] = [];
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
   private reflector: Reflector;
@@ -234,8 +239,8 @@ export class World {
       side.position.set(sgn * (2 * LANE_PITCH + (HALL_HALF - 2 * LANE_PITCH) / 2), 0.001, midZ);
       s.add(side);
       // neon strips along the top and bottom of each wall
-      this.wallLine(sgn * (HALL_HALF - 0.02), CEIL - 0.05, sgn < 0 ? NEON.pink : NEON.blue, 0.0);
-      this.wallLine(sgn * (HALL_HALF - 0.02), 0.05, NEON.green, 1.7);
+      this.wallLine(sgn * (HALL_HALF - 0.04), CEIL - 0.06, sgn < 0 ? NEON.pink : NEON.blue, 3.4, 0.026);
+      this.wallLine(sgn * (HALL_HALF - 0.04), 0.05, NEON.green);
     }
     const ceil = new THREE.Mesh(new THREE.PlaneGeometry(HALL_HALF * 2, len), ceilMat);
     ceil.rotation.x = Math.PI / 2;
@@ -249,54 +254,49 @@ export class World {
   }
 
   /**
-   * Fairy lights: strands strung across the hall under the roof, sagging
-   * between their ends, warm little bulbs that twinkle.
+   * The ceiling lights: small warm recessed downlights in an even grid, each a
+   * glowing lens in a dark trim ring, flush with the ceiling.
    */
-  private fairy: { mesh: THREE.InstancedMesh; phase: Float32Array } | null = null;
   private fairyLights() {
-    const bulbs: THREE.Vector3[] = [];
-    const wire: number[] = [];
-    for (let k = 0; k < 9; k++) {
-      const z = 3.2 - k * 2.25;
-      const n = 46, sag = 0.42 + (k % 2) * 0.12;
-      let prev: THREE.Vector3 | null = null;
-      for (let i = 0; i <= n; i++) {
-        const u = i / n;
-        const x = -HALL_HALF + u * HALL_HALF * 2;
-        const p = new THREE.Vector3(x, CEIL - 0.04 - sag * 4 * u * (1 - u), z + Math.sin(u * 9 + k) * 0.08);
-        if (prev) wire.push(prev.x, prev.y, prev.z, p.x, p.y, p.z);
-        prev = p;
-        if (i > 0 && i < n) bulbs.push(p.clone().add(new THREE.Vector3(0, -0.025, 0)));
+    const spots: THREE.Vector3[] = [];
+    const nx = 13;
+    for (let z = 4.2; z > MASK_Z + 0.4; z -= 1.1) {
+      for (let i = 0; i < nx; i++) {
+        const x = -HALL_HALF + 0.45 + (i / (nx - 1)) * (HALL_HALF * 2 - 0.9);
+        spots.push(new THREE.Vector3(x, CEIL - 0.004, z));
       }
     }
-    const wg = new THREE.BufferGeometry();
-    wg.setAttribute('position', new THREE.Float32BufferAttribute(wire, 3));
-    this.scene.add(new THREE.LineSegments(wg, new THREE.LineBasicMaterial({ color: 0x1a1612 })));
-    const mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.018, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), bulbs.length);
-    const m = new THREE.Matrix4();
-    const phase = new Float32Array(bulbs.length);
-    bulbs.forEach((b, i) => { m.makeTranslation(b.x, b.y, b.z); mesh.setMatrixAt(i, m); phase[i] = Math.random() * 100; });
-    this.scene.add(mesh);
-    this.fairy = { mesh, phase };
-    this.twinkle(0);
+    // a soft round glow (a texture with mipmaps, so small far-off lights
+    // filter smoothly instead of shimmering as the camera moves)
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d')!;
+    const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grd.addColorStop(0, 'rgba(255,236,205,1)');
+    grd.addColorStop(0.28, 'rgba(255,214,160,0.95)');
+    grd.addColorStop(0.42, 'rgba(255,190,120,0.25)');
+    grd.addColorStop(1, 'rgba(255,180,110,0)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const lens = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.16, 0.16),
+      new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(1.15, 1.15, 1.15), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }), spots.length);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+    const one = new THREE.Vector3(1, 1, 1);
+    spots.forEach((p, i) => { m.compose(p, q, one); lens.setMatrixAt(i, m); });
+    this.scene.add(lens);
   }
 
-  private twinkle(t: number) {
-    const f = this.fairy;
-    if (!f) return;
-    for (let i = 0; i < f.phase.length; i++) {
-      const p = f.phase[i];
-      const k = 2.2 + 0.9 * Math.sin(t * (0.8 + (p % 1.7)) + p);
-      _col.setRGB(1.0 * k, 0.78 * k, 0.48 * k);
-      f.mesh.setColorAt(i, _col);
-    }
-    f.mesh.instanceColor!.needsUpdate = true;
-  }
-
-  /** a straight neon line along a side wall */
-  private wallLine(x: number, y: number, color: number, phase: number) {
-    const m = this.tube(color, new THREE.Vector3(x, y, APPROACH_Z + 2), new THREE.Vector3(x, y, MASK_Z), 0.018, 2.4);
-    this.neonMats.push({ m: m.material as THREE.MeshStandardMaterial, base: 2.4, phase });
+  /** a straight neon line along a side wall: steady, with a soft halo round it */
+  private wallLine(x: number, y: number, color: number, k = 2.6, r = 0.018) {
+    const a = new THREE.Vector3(x, y, APPROACH_Z + 2), b = new THREE.Vector3(x, y, MASK_Z);
+    this.tube(color, a, b, r, k);
+    const halo = new THREE.Mesh(new THREE.CylinderGeometry(r * 4, r * 4, a.distanceTo(b), 12, 1, true),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false }));
+    halo.position.copy(a).add(b).multiplyScalar(0.5);
+    halo.rotation.x = Math.PI / 2;
+    this.scene.add(halo);
   }
 
   // ---------------------------------------------------------------- lanes
@@ -359,21 +359,22 @@ export class World {
         p.box(fixed, xo + sgn * 0.004, 0.09, KICKBACK_Z / 2, 0.004, 0.09, -KICKBACK_Z / 2);
         // kickbacks, from just before the head pin to the back of the pit
         const kz = (KICKBACK_Z + PIT_BACK_Z) / 2, kl = KICKBACK_Z - PIT_BACK_Z;
-        p.box(fixed, xo + sgn * 0.04, 0.17, kz, 0.04, 0.47, kl / 2, 0.5, 0.65);
-        const kick = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.94, kl), kickMat);
-        kick.position.set(xo + sgn * 0.04, 0.17, kz);
+        const ky = (PIT_FLOOR_Y + 0.64) / 2, kh = 0.64 - PIT_FLOOR_Y;
+        p.box(fixed, xo + sgn * 0.04, ky, kz, 0.04, kh / 2, kl / 2, 0.5, 0.65);
+        const kick = new THREE.Mesh(new THREE.BoxGeometry(0.08, kh, kl), kickMat);
+        kick.position.set(xo + sgn * 0.04, ky, kz);
         s.add(kick);
       }
       // the pit: floor and the black curtain at the back
       p.box(fixed, x0, PIT_FLOOR_Y - 0.05, (DECK_END_Z + PIT_BACK_Z) / 2, half, 0.05, (DECK_END_Z - PIT_BACK_Z) / 2, 0.8, 0.08);
-      p.box(fixed, x0, 0.42, PIT_BACK_Z - 0.05, half, 0.68, 0.05, 0.6, 0.04);
+      p.box(fixed, x0, (PIT_FLOOR_Y + 1.1) / 2, PIT_BACK_Z - 0.05, half, (1.1 - PIT_FLOOR_Y) / 2, 0.05, 0.6, 0.04);
       // a lid over the pin deck, so a flying pin can't leave
       p.box(fixed, x0, MASK_BOTTOM + 0.12, (MASK_Z + PIT_BACK_Z) / 2, half, 0.05, (MASK_Z - PIT_BACK_Z) / 2);
       const pit = new THREE.Mesh(new THREE.BoxGeometry(half * 2, 0.02, DECK_END_Z - PIT_BACK_Z), pitMat);
       pit.position.set(x0, PIT_FLOOR_Y, (DECK_END_Z + PIT_BACK_Z) / 2);
       s.add(pit);
-      const curtain = new THREE.Mesh(new THREE.PlaneGeometry(half * 2, 1.5), pitMat);
-      curtain.position.set(x0, 0.4, PIT_BACK_Z);
+      const curtain = new THREE.Mesh(new THREE.PlaneGeometry(half * 2, 1.2 - PIT_FLOOR_Y), pitMat);
+      curtain.position.set(x0, (1.2 + PIT_FLOOR_Y) / 2, PIT_BACK_Z);
       s.add(curtain);
       // the deck's front face down into the pit
       const face = new THREE.Mesh(new THREE.PlaneGeometry(LANE_W, -PIT_FLOOR_Y), pitMat);
@@ -414,7 +415,7 @@ export class World {
     s.add(pinLight);
   }
 
-  private returnX(pair: number) { return (laneX(pair * 2) + laneX(pair * 2 + 1)) / 2; }
+  returnX(pair: number) { return (laneX(pair * 2) + laneX(pair * 2 + 1)) / 2; }
 
   private buildReturns() {
     const s = this.scene;
@@ -445,15 +446,17 @@ export class World {
         r.position.set(x + sgn * 0.075, TRAY_Y + 0.012, RETURN_Z + 0.35);
         s.add(r);
       }
-      // a couple of spare house balls at the front of the tray
+      // a couple of spare house balls at the front of the tray, lighter and heavier
       for (let k = 0; k < 2; k++) {
-        const acc = [NEON.green, 0xffb347][(k + pair) % 2];
-        const m = new THREE.MeshPhysicalMaterial({ map: ballTexture(acc, 50 + pair * 3 + k), roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03 });
+        // never the same colour as the lane balls beside them (lanes 1-2: pink, green; 3-4: blue, violet)
+        const acc = pair === 0 ? [0x2f6bff, 0xffb347][k] : [0xffb347, NEON.green][k];
+        const m = new THREE.MeshPhysicalMaterial({ map: ballTexture(acc, 50 + pair * 3 + k), roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03, emissive: acc, emissiveIntensity: 0 });
         const b = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 40, 28), m);
         b.position.set(x, TRAY_Y + 0.03 + BALL_R - 0.01, RETURN_Z + 0.58 + k * 0.24);
         b.rotation.set(k * 2, k * 1.3, 0);
         b.castShadow = true;
         s.add(b);
+        this.spares.push({ mesh: b, lb: k === 0 ? 12 : 16, pair, slot: b.position.clone(), hoverK: 0 });
       }
     }
   }
@@ -579,7 +582,6 @@ export class World {
     c.lookAt(this.camLook);
     this.shake *= Math.exp(-dt * 8);
     // the wall neon breathes, slowly
-    this.twinkle(t);
     for (const l of this.leds) l.update(dt, t);
     for (const n of this.neonMats) n.m.emissiveIntensity = n.base * (0.85 + 0.15 * Math.sin(t * 1.3 + n.phase));
     this.composer.render(dt);

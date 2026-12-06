@@ -190,7 +190,7 @@ export class UI {
       void online.join(this.codeInput.value, '');
     };
     this.status = el('div', 'hm-status', p);
-    el('div', 'hm-hint', p, 'Grab your ball, aim, flick up to bowl');
+    el('div', 'hm-hint', p, 'Grab your ball, swing up to bowl');
     this.titleBtns = [solo, create, jb, this.linkBtn];
     return s;
   }
