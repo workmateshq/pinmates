@@ -42,9 +42,6 @@ export interface Standing { name: string; score: number; me: boolean; bot: boole
 /** flick speed (screen heights per second) and drag length (screen heights) of an ideal ball */
 const IDEAL_SWIPE = 1.6;
 const IDEAL_DRAG = 0.3;
-/** stuck-to-the-mouse ball: upward speed (screen heights / s) that counts as a flick */
-const STICKY_FLICK = 0.8;
-const STICKY_PEAK_SCALE = 0.75;
 const BEST_KEY = 'pinmates.best';
 /** the release point: just past the foul line */
 const RELEASE_Z = -0.3;
@@ -92,7 +89,7 @@ export class Game {
   private online = false;
   private held = false;
   private sticky = false;
-  private flickPeak = 0;
+  private peakVy = 0;
   private samples: { t: number; x: number; y: number }[] = [];
   private down: { x: number; y: number; t: number } | null = null;
   private toldWaiting = false;
@@ -116,7 +113,6 @@ export class Game {
       const pinInvolved = a?.kind === 'pin' || b?.kind === 'pin';
       if (!pinInvolved) return;
       const lane = this.world.lanes[tag.lane];
-      this.atVolume(lane, () => Sfx.pin(force, byBall));
       if (byBall && lane.index === this.world.mine && force > 1500) this.world.bump(0.18);
     };
     const el = world.renderer.domElement;
@@ -341,39 +337,46 @@ export class Game {
   private pointerDown(e: PointerEvent) {
     if (this.phase !== 'playing') return;
     const now = performance.now();
-    if (this.held) {
-      if (!this.sticky) return;
-      this.sticky = false;
-      this.down = { x: e.clientX, y: e.clientY, t: now };
-      this.samples = [{ t: now, x: e.clientX, y: e.clientY }];
-      return;
-    }
     const me = this.me;
-    if (!me || !me.lane.take()) return;
-    Sfx.pickup();
-    this.held = true;
+    if (!me) return;
+    if (!this.held) {
+      if (!me.lane.take()) return;
+      Sfx.pickup();
+      this.held = true;
+      me.lane.hover = false;
+    }
+    // a press (with the ball just picked up, or already in hand) starts a swing
     this.sticky = false;
+    this.peakVy = 0;
     this.down = { x: e.clientX, y: e.clientY, t: now };
     this.samples = [{ t: now, x: e.clientX, y: e.clientY }];
     this.placeHand(e.clientX, e.clientY);
   }
 
   private pointerMove(e: PointerEvent) {
-    if (!this.held || !this.down) return;
-    const now = performance.now();
-    this.samples.push({ t: now, x: e.clientX, y: e.clientY });
-    while (this.samples.length > 2 && now - this.samples[0].t > 700) this.samples.shift();
-    if (this.sticky) {
-      if (e.clientY > this.down.y) { this.down = { x: e.clientX, y: e.clientY, t: now }; this.flickPeak = 0; this.samples = [{ t: now, x: e.clientX, y: e.clientY }]; }
-      const vy = this.flickSpeed(now, 60);
-      if (vy > STICKY_FLICK) this.flickPeak = Math.max(this.flickPeak, vy);
-      const up = (this.down.y - e.clientY) / innerHeight;
-      if (this.flickPeak > 0 && (vy < this.flickPeak * 0.35 || up > 0.5)) {
-        this.release(now, e.clientX, e.clientY, this.flickPeak * STICKY_PEAK_SCALE);
-        return;
-      }
+    if (!this.held) { this.hoverBall(e.clientX, e.clientY); return; }
+    if (this.down) {
+      const now = performance.now();
+      this.samples.push({ t: now, x: e.clientX, y: e.clientY });
+      while (this.samples.length > 2 && now - this.samples[0].t > 700) this.samples.shift();
+      this.peakVy = Math.max(this.peakVy, this.flickSpeed(now, 80));
     }
     this.placeHand(e.clientX, e.clientY);
+  }
+
+  /** light up your ball on the return when the pointer's over it */
+  private hoverBall(px: number, py: number) {
+    const me = this.me;
+    if (!me) return;
+    const lane = me.lane;
+    let over = false;
+    if (this.phase === 'playing' && lane.canBowl) {
+      _ndc.set((px / innerWidth) * 2 - 1, -(py / innerHeight) * 2 + 1);
+      _ray.setFromCamera(_ndc, this.world.camera);
+      over = _ray.ray.distanceSqToPoint(lane.ballPos) < (BALL_R * 1.8) ** 2;
+    }
+    lane.hover = over;
+    this.world.renderer.domElement.style.cursor = over ? 'grab' : '';
   }
 
   private flickSpeed(now: number, ms: number) {
@@ -407,42 +410,30 @@ export class Game {
   }
 
   private pointerUp(e: PointerEvent) {
-    if (!this.held || !this.down || this.sticky) return;
-    const now = performance.now();
-    // a click (press and let go without moving): the ball sticks to the mouse,
-    // and a flick up bowls it
-    const moved = Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) / innerHeight;
-    if (moved < 0.025 && now - this.down.t < 400) {
-      this.sticky = true;
-      this.flickPeak = 0;
-      this.down = { x: e.clientX, y: e.clientY, t: now };
-      this.samples = [{ t: now, x: e.clientX, y: e.clientY }];
-      return;
-    }
-    this.release(now, e.clientX, e.clientY);
+    if (!this.held || !this.down) return;
+    this.release(performance.now(), e.clientX, e.clientY);
   }
 
   /**
-   * Let go: a flick up bowls the ball. How fast and far you flicked sets its
-   * speed, the flick's sideways lean its angle, and a curve in the swipe
-   * (bowed out to the right, like a hand coming round the ball) puts hook on it.
+   * Let go. If you swung it up the screen at all, it's bowled: how fast (the
+   * quickest part of the swing) and how far set its speed, which way the swing
+   * leaned its angle, and a curve in it (bowed out to the right, like a hand
+   * coming round the ball) puts hook on it. Anything else (a click, a drag
+   * sideways) keeps the ball in your hand, following the pointer, for the
+   * next swing.
    */
-  private release(now: number, x: number, y: number, vyOverride?: number) {
+  private release(now: number, x: number, y: number) {
     const me = this.me;
     if (!me || !this.down) return;
     this.samples.push({ t: now, x, y });
     const H = innerHeight;
     const totalUp = (this.down.y - y) / H;
-    let i = this.samples.length - 1;
-    while (i > 0 && now - this.samples[i - 1].t < 100) i--;
-    const a = this.samples[Math.max(0, i - 1)], z = this.samples[this.samples.length - 1];
-    const dt = Math.max(0.016, (z.t - a.t) / 1000);
-    const vy = vyOverride ?? (a.y - z.y) / H / dt;
-    const vx = vyOverride ? 0 : (z.x - a.x) / H / dt;
-    this.sticky = false;
-    if (totalUp < 0.06 || vy < 0.35) { this.cancelHold(); return; }
-    this.held = false;
+    const vy = Math.max(this.peakVy, this.flickSpeed(now, 100));
+    const down = this.down;
     this.down = null;
+    if (totalUp < 0.04 || vy < 0.15) { this.sticky = true; return; }
+    this.held = false;
+    this.sticky = false;
 
     // the curve: furthest the path bows from the straight line start-to-end
     const s0 = this.samples[0], s1 = this.samples[this.samples.length - 1];
@@ -456,9 +447,10 @@ export class Game {
       }
     }
     const hook = Math.abs(dev) < 0.015 ? 0 : THREE.MathUtils.clamp((dev - Math.sign(dev) * 0.015) * 9, -1, 1);
-    const power = 0.55 * (vy / IDEAL_SWIPE) + 0.45 * (totalUp / IDEAL_DRAG);
+    const power = 0.6 * (vy / IDEAL_SWIPE) + 0.4 * (totalUp / IDEAL_DRAG);
     const speed = THREE.MathUtils.clamp(7.8 * Math.pow(Math.max(0.3, power), 0.5), 4.2, 10.5);
-    const angle = THREE.MathUtils.clamp((vx / Math.max(vy, 0.5)) * 0.06, -0.055, 0.055);
+    const lean = (x - down.x) / Math.max(1, down.y - y);
+    const angle = THREE.MathUtils.clamp(lean * 0.06, -0.055, 0.055);
     this.lastThrow = { speed, angle, hook, power };
     this.bowlFrom(me, me.lane.hand.x, speed, angle, hook);
   }
@@ -544,6 +536,7 @@ export class Game {
       if (s.kind === 'remote' && s.pending && s.lane.state === 'ready' && !s.queued) this.applyRemote(s);
     }
 
+    for (const l of this.world.lanes) l.beckon = this.phase === 'playing' && !!this.me && l === this.me.lane && !this.held;
     this.world.phys.step(dt);
     for (const l of this.world.lanes) l.update(dt);
 

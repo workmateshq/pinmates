@@ -82,17 +82,6 @@ const now = () => (ctx()?.currentTime ?? 0);
 let far = 1;
 export function setFar(v: number) { far = v; }
 
-/** pin clacks this frame, so a big crash doesn't stack a hundred sounds */
-let budget = 0;
-let budgetT = 0;
-function spend(): boolean {
-  const t = now();
-  if (t - budgetT > 0.05) { budgetT = t; budget = 6; }
-  if (budget <= 0) return false;
-  budget--;
-  return true;
-}
-
 export const Sfx = {
   /**
    * The rolling rumble, set every frame: `level` 0-1 (speed, and how near the
@@ -119,18 +108,6 @@ export const Sfx = {
     const t = now();
     tone(t, 90, 0.18, 'sine', 0.7 * far, 0.002, 50);
     noise(t, 0.08, 'lowpass', 900, 0.8, 0.35 * far);
-  },
-  /** a pin hit: hollow maple clacks, louder and lower for a heavy hit */
-  pin(force: number, byBall: boolean) {
-    if (!spend()) return;
-    const t = now() + Math.random() * 0.01;
-    const v = Math.min(1, force / (byBall ? 900 : 260)) * far;
-    if (v < 0.02) return;
-    const base = 700 + Math.random() * 900;
-    tone(t, base, 0.09, 'triangle', 0.35 * v, 0.001, base * 0.8);
-    tone(t, base * 2.37, 0.05, 'sine', 0.18 * v, 0.001);
-    noise(t, byBall ? 0.12 : 0.05, 'bandpass', byBall ? 1400 : 2600, 1.1, (byBall ? 0.7 : 0.35) * v);
-    if (byBall) tone(t, 120, 0.15, 'sine', 0.5 * v, 0.002, 70);
   },
   /** the big one */
   strike() {

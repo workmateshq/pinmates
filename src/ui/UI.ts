@@ -331,7 +331,7 @@ export class UI {
     this.hud = el('div', 'hm-hud', this.root);
     this.sheets = el('div', 'pm-sheets', this.hud);
     this.toastEl = el('div', 'hm-toast', this.hud);
-    this.tipEl = el('div', 'hm-tip', this.hud, 'Drag to aim · flick up to bowl · curve your swipe to hook');
+    this.tipEl = el('div', 'hm-tip', this.hud, 'Grab your ball · swing up to bowl · curve your swing to hook');
     const quit = el('div', 'hm-btn hm-quit', this.hud, online.inRoom ? 'Leave' : 'Quit');
     quit.onclick = () => {
       if (online.inRoom) { this.leaveRoom(); return; }

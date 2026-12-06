@@ -34,14 +34,18 @@ interface Pin {
   blob: THREE.Mesh;
   /** on the deck, in play (false once swept away) */
   live: boolean;
-  /** lifted by the table during a sweep */
+  /** lifted by the table during a sweep (its body is off; the mesh is carried) */
   kept: boolean;
+  /** where it stood when the table picked it up */
+  from: THREE.Vector3;
+  fromQ: THREE.Quaternion;
 }
 
 const _q = new THREE.Quaternion();
 const _v = new THREE.Vector3();
 const _up = new THREE.Vector3();
 const UPRIGHT = { x: 0, y: 0, z: 0, w: 1 };
+const _qUp = new THREE.Quaternion();
 /** a pin still counts as standing if it leans less than this */
 const STAND_COS = Math.cos(THREE.MathUtils.degToRad(11));
 
@@ -88,6 +92,11 @@ export class Lane {
   private sweepKeep = 0;
   private sweepThen: LaneState = 'ready';
   private ballSpin = 0;
+  /** the pointer is over this ball on the return (yours, ready to pick up) */
+  hover = false;
+  /** your ball, waiting for you: it glows a little */
+  beckon = false;
+  private hoverK = 0;
   /** the ball's lowest point this roll, to tell a gutter ball */
   gutter = false;
 
@@ -113,7 +122,7 @@ export class Lane {
       );
       for (const h of hulls) {
         const d = RAPIER.ColliderDesc.convexHull(h)!;
-        const c = w.createCollider(d.setDensity(0).setFriction(0.32).setRestitution(0.62)
+        const c = w.createCollider(d.setDensity(0).setFriction(0.4).setRestitution(0.4)
           .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(25), body);
         phys.tags.set(c.handle, { lane: index, kind: 'pin', index: k });
       }
@@ -121,7 +130,7 @@ export class Lane {
       mesh.castShadow = true;
       this.group.add(mesh);
       const blob = this.makeBlob(sh.blob, 0.16);
-      this.pins.push({ body, mesh, blob, live: true, kept: false });
+      this.pins.push({ body, mesh, blob, live: true, kept: false, from: new THREE.Vector3(), fromQ: new THREE.Quaternion() });
     });
 
     // --- ball
@@ -142,6 +151,9 @@ export class Lane {
       this.ball,
     );
     phys.tags.set(this.ballCol.handle, { lane: index, kind: 'ball', index: 0 });
+    const bmat = ballMat as THREE.MeshPhysicalMaterial;
+    bmat.emissive = new THREE.Color(accent);
+    bmat.emissiveIntensity = 0;
     this.ballMesh = new THREE.Mesh(sh.ballGeo, ballMat);
     this.ballMesh.castShadow = true;
     this.ballMesh.position.copy(rackPos);
@@ -154,6 +166,28 @@ export class Lane {
       const z = this.ball.translation().z;
       const k = THREE.MathUtils.clamp((OIL_END_Z + 1.5 - z) / 3, 0, 1);
       this.ballCol.setFriction(0.035 + k * 0.17);
+    });
+
+    // Pins stand on a small polygon base, and contact jitter on it can build
+    // into a rock that tips a pin over with nothing touching it. A real pin
+    // standing still is dead still: so a pin that's upright, on the deck and
+    // only trembling is stopped and put to sleep. A pin that's genuinely
+    // wobbling from a hit leans or moves more than this, and plays out.
+    phys.before.push(() => {
+      for (const p of this.pins) {
+        const b = p.body;
+        if (!p.live || p.kept || b.isSleeping() || !b.isEnabled()) continue;
+        const r = b.rotation();
+        if (r.x * r.x + r.z * r.z > 0.0012) continue;       // leaning over 4 degrees
+        if (b.translation().y > 0.003) continue;             // off the deck
+        const lv = b.linvel(), av = b.angvel();
+        if (lv.x * lv.x + lv.y * lv.y + lv.z * lv.z > 0.0036) continue;   // > 6 cm/s
+        if (av.x * av.x + av.y * av.y + av.z * av.z > 0.64) continue;     // > 0.8 rad/s
+        b.setLinvel({ x: 0, y: 0, z: 0 }, false);
+        b.setAngvel({ x: 0, y: 0, z: 0 }, false);
+        b.setRotation({ x: 0, y: r.y, z: 0, w: Math.sqrt(1 - r.y * r.y) }, false);
+        b.sleep();
+      }
     });
 
     // --- the pinsetter's sweep bar (kinematic, so it really pushes the deadwood) and table
@@ -187,8 +221,7 @@ export class Lane {
     this.pins.forEach((p, k) => {
       const on = full || !!(keep & (1 << k));
       const [sx, sz] = PIN_SPOTS[k];
-      p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
-      p.body.setTranslation({ x: this.x0 + sx, y: 0.0005, z: sz }, true);
+      p.body.setTranslation({ x: this.x0 + sx, y: 0, z: sz }, true);
       p.body.setRotation(UPRIGHT, true);
       p.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       p.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -310,9 +343,15 @@ export class Lane {
     this.sweepFull = full;
     this.sweepKeep = full ? 0 : keep;
     this.sweepThen = then;
+    // The table carries the standing pins: their bodies switch off (so the
+    // sweep can't touch them, and nothing can knock them while they hang),
+    // and the meshes ride up with it. They're set down as fresh, sleeping pins.
     this.pins.forEach((p, k) => {
       p.kept = !full && !!(keep & (1 << k)) && p.live;
-      if (p.kept) p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+      if (!p.kept) return;
+      p.from.copy(p.mesh.position);
+      p.fromQ.copy(p.mesh.quaternion);
+      p.body.setEnabled(false);
     });
     // a stalled ball on the lane: the pinsetter's not going to reach it, it just goes back
     if (this.ballMode === 'lane') this.dropBall();
@@ -352,14 +391,18 @@ export class Lane {
     this.bar.setNextKinematicTranslation({ x: this.x0, y: by, z: bz });
 
     this.pins.forEach((p, k) => {
-      if (p.kept) {
-        // carried by the table: up from where it stood, back down on its spot
-        const [sx, sz] = PIN_SPOTS[k];
-        const cur = p.body.translation();
-        const nx = t < 1.75 ? cur.x : this.x0 + sx, nz = t < 1.75 ? cur.z : sz;
-        p.body.setNextKinematicTranslation({ x: nx, y: Math.max(0.0005, pinBase), z: nz });
-        p.body.setNextKinematicRotation(UPRIGHT);
-      }
+      if (!p.kept) return;
+      // carried by the table: straightened up from where it stood, onto its spot
+      const [sx, sz] = PIN_SPOTS[k];
+      const home = seg(t, 1.75, 2.2);
+      p.mesh.position.set(
+        THREE.MathUtils.lerp(p.from.x, this.x0 + sx, home),
+        Math.max(0, pinBase),
+        THREE.MathUtils.lerp(p.from.z, sz, home),
+      );
+      p.mesh.quaternion.slerpQuaternions(p.fromQ, _qUp, seg(t, 0.45, 0.8));
+      p.blob.position.set(p.mesh.position.x, 0.0025, p.mesh.position.z);
+      (p.blob.material as THREE.MeshBasicMaterial).opacity = 0.75 * Math.max(0, 1 - pinBase * 4);
     });
 
     // the deadwood is in the pit now: gone
@@ -369,10 +412,8 @@ export class Lane {
         // a fresh rack, held up in the table
         this.pins.forEach((p, k) => {
           const [sx, sz] = PIN_SPOTS[k];
-          p.body.setEnabled(true);
-          p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
-          p.body.setTranslation({ x: this.x0 + sx, y: pinBase, z: sz }, true);
-          p.body.setRotation(UPRIGHT, true);
+          p.from.set(this.x0 + sx, pinBase, sz);
+          p.fromQ.identity();
           p.kept = true; p.live = true; p.mesh.visible = true; p.blob.visible = true;
         });
       }
@@ -414,6 +455,17 @@ export class Lane {
       }
     }
 
+    // on the return: lift and glow when hovered, a slow pulse while it waits for you
+    const want = this.ballMode === 'rack' && this.state === 'ready' ? (this.hover ? 1 : 0) : 0;
+    this.hoverK += (want - this.hoverK) * Math.min(1, dt * 14);
+    const bm = this.ballMesh.material as THREE.MeshPhysicalMaterial;
+    const pulse = this.beckon && this.ballMode === 'rack' && this.state === 'ready' ? 0.12 + 0.1 * Math.sin(performance.now() / 260) : 0;
+    bm.emissiveIntensity = pulse + this.hoverK * 0.75;
+    if (this.ballMode === 'rack') {
+      this.ballMesh.position.copy(this.rackPos);
+      this.ballMesh.position.y += this.hoverK * 0.035;
+      this.ballMesh.rotation.y += dt * this.hoverK * 2.5;
+    }
     if (this.state === 'rolling') this.watchRoll(dt);
     if (this.sweepT >= 0) this.stepSweep(dt);
 
@@ -469,7 +521,7 @@ export class Lane {
 
   private syncMeshes() {
     for (const p of this.pins) {
-      if (!p.mesh.visible) continue;
+      if (!p.mesh.visible || p.kept) continue;
       const t = p.body.translation(), r = p.body.rotation();
       p.mesh.position.set(t.x - this.group.position.x, t.y, t.z);
       p.mesh.quaternion.set(r.x, r.y, r.z, r.w);

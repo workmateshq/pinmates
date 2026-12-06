@@ -31,7 +31,7 @@ export class Phys {
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     this.world.timestep = STEP;
     const ip = this.world.integrationParameters;
-    ip.numSolverIterations = 6;
+    ip.numSolverIterations = 8;
   }
 
   /** advance by `dt` of wall-clock time in fixed steps; returns how many steps ran */
