@@ -242,6 +242,8 @@ export class World {
       this.wallLine(sgn * (HALL_HALF - 0.04), CEIL - 0.06, sgn < 0 ? NEON.pink : NEON.blue, 3.4, 0.026);
       this.wallLine(sgn * (HALL_HALF - 0.04), 0.05, NEON.green);
     }
+    // golden yellow across the far end, joining the pink and blue strips' ends
+    this.neonLine(new THREE.Vector3(-(HALL_HALF - 0.04), CEIL - 0.06, MASK_Z), new THREE.Vector3(HALL_HALF - 0.04, CEIL - 0.06, MASK_Z), 0xffae00, 3.4, 0.026);
     const ceil = new THREE.Mesh(new THREE.PlaneGeometry(HALL_HALF * 2, len), ceilMat);
     ceil.rotation.x = Math.PI / 2;
     ceil.position.set(0, CEIL, midZ);
@@ -290,12 +292,16 @@ export class World {
 
   /** a straight neon line along a side wall: steady, with a soft halo round it */
   private wallLine(x: number, y: number, color: number, k = 2.6, r = 0.018) {
-    const a = new THREE.Vector3(x, y, APPROACH_Z + 2), b = new THREE.Vector3(x, y, MASK_Z);
+    this.neonLine(new THREE.Vector3(x, y, APPROACH_Z + 2), new THREE.Vector3(x, y, MASK_Z), color, k, r);
+  }
+
+  /** a straight neon tube from `a` to `b`: steady, with a soft halo round it */
+  private neonLine(a: THREE.Vector3, b: THREE.Vector3, color: number, k: number, r: number) {
     this.tube(color, a, b, r, k);
     const halo = new THREE.Mesh(new THREE.CylinderGeometry(r * 4, r * 4, a.distanceTo(b), 12, 1, true),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false }));
     halo.position.copy(a).add(b).multiplyScalar(0.5);
-    halo.rotation.x = Math.PI / 2;
+    halo.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
     this.scene.add(halo);
   }
 

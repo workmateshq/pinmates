@@ -171,7 +171,7 @@ export class Game {
   /** you on lane 2, a CPU either side, lane 4 open */
   setupSolo(name: string) {
     this.online = false;
-    const pool = PIN_NAMES.filter((n) => n !== name);
+    const pool = PIN_NAMES.filter((n) => n !== name.trim().toUpperCase());   // (a CPU never shares your name)
     const a = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
     const b = pool[Math.floor(Math.random() * pool.length)];
     this.seats = [

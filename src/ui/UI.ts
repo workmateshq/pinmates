@@ -416,7 +416,7 @@ export class UI {
       const who = el('div', 'pm-who', row);
       const img = el('img', '', who) as HTMLImageElement;
       img.src = avatarUrl(s.name); img.alt = '';
-      el('span', '', who, s.kind === 'me' ? 'You' : s.name);
+      el('span', '', who, s.kind === 'me' ? (s.name && s.name !== 'You' ? `${s.name} (You)` : 'You') : s.name);
       const now = s.sheet.position.frame;
       s.sheet.frames().forEach((f, k) => {
         const cell = el('div', 'pm-f' + (k === 9 ? ' tenth' : '') + (k === now ? ' now' : ''), row);
