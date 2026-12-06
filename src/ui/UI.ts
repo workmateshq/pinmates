@@ -237,7 +237,7 @@ export class UI {
 
   /** the name you've typed (remembered on this device), or '' */
   private myName() {
-    try { return (localStorage.getItem(NAME_KEY) || '').trim().slice(0, 14); } catch { return ''; }
+    try { return (localStorage.getItem(NAME_KEY) || '').trim().slice(0, 16); } catch { return ''; }
   }
 
   /**
@@ -248,12 +248,12 @@ export class UI {
   private buildNameInput(parent: HTMLElement, lobby = false) {
     const i = el('input', 'hm-input pm-name', parent) as HTMLInputElement;
     i.placeholder = lobby ? 'Your name (blank for a nickname)' : 'Your name';
-    i.maxLength = 14;
+    i.maxLength = 16;
     i.spellcheck = false;
     i.setAttribute('autocomplete', 'nickname');
     i.value = this.myName();
     const save = () => {
-      const v = i.value.replace(/\s+/g, ' ').trim().slice(0, 14);
+      const v = i.value.replace(/\s+/g, ' ').trim().slice(0, 16);
       try { localStorage.setItem(NAME_KEY, v); } catch { /* private mode */ }
       if (this.nameInput && this.nameInput !== i) this.nameInput.value = v;
       if (lobby) { if (v !== (online.me?.name ?? '')) online.rename(v); }

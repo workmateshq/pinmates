@@ -25,7 +25,7 @@ export function generateRoomCode(): string {
 
 /**
  * A player who hasn't typed a name gets one of these bowling alley
- * nicknames. Max 14 characters (cleanName).
+ * nicknames. Names are at most 16 characters (cleanName).
  */
 export const PIN_NAMES = [
   'STRIKER', 'HOOKSHOT', 'SPLITZ', 'TURKEY', 'KINGPIN', 'POCKET', 'HEADPIN', 'BACKUP',
@@ -34,7 +34,7 @@ export const PIN_NAMES = [
 ]
 
 export function cleanName(name: unknown): string {
-  return String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 14) || 'Player';
+  return String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 16) || 'Player';
 }
 
 /** `ready`: pressed Start (in the lobby) or Play again (on the results) */
@@ -79,10 +79,10 @@ export class GameRoom {
   /** `want` if it's free (or "WANT 2"...), or with nothing typed, a free nickname */
   private nameFor(id: string, want: unknown): string {
     const used = new Set([...this.players.values()].filter((p) => p.id !== id).map((p) => p.name.toUpperCase()));
-    const typed = String(want ?? '').replace(/\s+/g, ' ').trim().slice(0, 14);
+    const typed = String(want ?? '').replace(/\s+/g, ' ').trim().slice(0, 16);
     if (typed) {
       if (!used.has(typed.toUpperCase())) return typed;
-      for (let i = 2; ; i++) { const n = `${typed.slice(0, 12)} ${i}`; if (!used.has(n.toUpperCase())) return n; }
+      for (let i = 2; ; i++) { const n = `${typed.slice(0, 14)} ${i}`; if (!used.has(n.toUpperCase())) return n; }
     }
     const free = PIN_NAMES.filter((x) => !used.has(x));
     if (free.length) return free[Math.floor(Math.random() * free.length)];

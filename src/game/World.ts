@@ -243,7 +243,12 @@ export class World {
       this.wallLine(sgn * (HALL_HALF - 0.04), 0.05, NEON.green);
     }
     // golden yellow across the far end, joining the pink and blue strips' ends
-    this.neonLine(new THREE.Vector3(-(HALL_HALF - 0.04), CEIL - 0.06, MASK_Z), new THREE.Vector3(HALL_HALF - 0.04, CEIL - 0.06, MASK_Z), 0xffae00, 3.4, 0.026);
+    // (it runs across the view, far off: a thin tube there is under a pixel
+    // and shimmers as the camera moves, so it's thicker, and its glow is a
+    // soft band from a mipmapped texture, which filters steadily at a distance)
+    const ya = new THREE.Vector3(-(HALL_HALF - 0.04), CEIL - 0.07, MASK_Z), yb = new THREE.Vector3(HALL_HALF - 0.04, CEIL - 0.07, MASK_Z);
+    this.tube(0xffae00, ya, yb, 0.045, 2.6);
+    s.add(this.glowBand(0xffae00, HALL_HALF * 2 - 0.08, 0.5, new THREE.Vector3(0, CEIL - 0.07, MASK_Z + 0.06)));
     const ceil = new THREE.Mesh(new THREE.PlaneGeometry(HALL_HALF * 2, len), ceilMat);
     ceil.rotation.x = Math.PI / 2;
     ceil.position.set(0, CEIL, midZ);
@@ -293,6 +298,25 @@ export class World {
   /** a straight neon line along a side wall: steady, with a soft halo round it */
   private wallLine(x: number, y: number, color: number, k = 2.6, r = 0.018) {
     this.neonLine(new THREE.Vector3(x, y, APPROACH_Z + 2), new THREE.Vector3(x, y, MASK_Z), color, k, r);
+  }
+
+  /** a soft horizontal band of glow (a vertical gradient with mipmaps), facing up the hall */
+  private glowBand(color: number, w: number, h: number, at: THREE.Vector3) {
+    const c = document.createElement('canvas');
+    c.width = 4; c.height = 64;
+    const g = c.getContext('2d')!;
+    const grd = g.createLinearGradient(0, 0, 0, 64);
+    grd.addColorStop(0, 'rgba(255,255,255,0)');
+    grd.addColorStop(0.5, 'rgba(255,255,255,0.55)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, 4, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ map: tex, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+    m.position.copy(at);
+    return m;
   }
 
   /** a straight neon tube from `a` to `b`: steady, with a soft halo round it */

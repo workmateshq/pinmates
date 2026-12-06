@@ -235,7 +235,7 @@ html, body { background: #050403; }
   display: flex; flex-direction: column; gap: 4px; max-width: calc(100vw - 230px);
 }
 .pm-row {
-  display: grid; grid-template-columns: minmax(84px, 120px) repeat(9, 30px) 40px 44px; align-items: stretch;
+  display: grid; grid-template-columns: minmax(150px, 210px) repeat(9, 30px) 40px 44px; align-items: stretch;
   background: rgba(6, 4, 16, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 7px; overflow: hidden;
   font-size: 12px; font-weight: 800;
 }
