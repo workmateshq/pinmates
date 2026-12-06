@@ -138,6 +138,17 @@ export function approachTexture(widthM: number, lenM: number, lane: number, colo
  * A house ball: a pearly swirl in the lane's neon colour, with the three
  * finger holes. Equirectangular, so it wraps a sphere.
  */
+const maps = new Map<HTMLCanvasElement, { roughness: THREE.CanvasTexture; clearcoat: THREE.CanvasTexture }>();
+
+/** a house ball's material: glossy, pearly shell, the finger holes matte */
+export function ballMaterial(accent: number, seed: number, extra: THREE.MeshPhysicalMaterialParameters = {}) {
+  const map = ballTexture(accent, seed);
+  const m = maps.get(map.image as HTMLCanvasElement)!;
+  return new THREE.MeshPhysicalMaterial({
+    map, roughness: 1, roughnessMap: m.roughness, clearcoat: 1, clearcoatMap: m.clearcoat, clearcoatRoughness: 0.03, ...extra,
+  });
+}
+
 export function ballTexture(accent: number, seed: number): THREE.CanvasTexture {
   const W = 512, H = 256;
   const [c, ctx] = canvas(W, H);
@@ -159,11 +170,33 @@ export function ballTexture(accent: number, seed: number): THREE.CanvasTexture {
     }
   }
   ctx.putImageData(img, 0, 0);
-  // finger holes (the grip, near one pole of the map's middle band)
-  ctx.fillStyle = '#050307';
-  for (const [hx, hy, hr] of [[W * 0.25, H * 0.38, 9], [W * 0.236, H * 0.5, 8], [W * 0.264, H * 0.5, 8]] as const) {
-    ctx.beginPath(); ctx.ellipse(hx, hy, hr * 0.55, hr, 0, 0, Math.PI * 2); ctx.fill();
+  // finger holes: two fingers side by side, the thumb below them. Drawn as
+  // true circles on the sphere (an equirectangular map stretches across by
+  // 1/cos(latitude)), each a matte black well with a soft dark rim.
+  const holes = [[W * 0.226, H * 0.4, 7.5], [W * 0.274, H * 0.4, 7.5], [W * 0.25, H * 0.57, 9]] as const;
+  const shape = (g: CanvasRenderingContext2D, hx: number, hy: number, hr: number, grow = 0) => {
+    const lat = (0.5 - hy / H) * Math.PI;
+    g.beginPath(); g.ellipse(hx, hy, (hr + grow) / Math.cos(lat), hr + grow, 0, 0, Math.PI * 2);
+  };
+  for (const [hx, hy, hr] of holes) {
+    shape(ctx, hx, hy, hr, 1.6); ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fill();        // the edge rolling into the hole
+    const lat = (0.5 - hy / H) * Math.PI;
+    const grd = ctx.createRadialGradient(hx, hy, 0, hx, hy, hr);
+    grd.addColorStop(0, '#000000'); grd.addColorStop(0.7, '#030204'); grd.addColorStop(1, '#0d0a10');
+    ctx.save(); ctx.translate(hx, hy); ctx.scale(1 / Math.cos(lat), 1); ctx.translate(-hx, -hy);
+    ctx.beginPath(); ctx.arc(hx, hy, hr, 0, Math.PI * 2); ctx.fillStyle = grd; ctx.fill();
+    ctx.restore();
   }
+  // where the holes are, for the material: rough (matte) and no clear coat there
+  const [rc, rctx] = canvas(W, H);
+  rctx.fillStyle = 'rgb(26,26,26)'; rctx.fillRect(0, 0, W, H);           // the shell: roughness ~0.1
+  const [cc, cctx] = canvas(W, H);
+  cctx.fillStyle = '#ffffff'; cctx.fillRect(0, 0, W, H);                  // the shell: full clear coat
+  for (const [hx, hy, hr] of holes) {
+    shape(rctx, hx, hy, hr, 1); rctx.fillStyle = '#ffffff'; rctx.fill();
+    shape(cctx, hx, hy, hr, 1); cctx.fillStyle = '#000000'; cctx.fill();
+  }
+  maps.set(c, { roughness: tex(rc, false), clearcoat: tex(cc, false) });
   return tex(c);
 }
 

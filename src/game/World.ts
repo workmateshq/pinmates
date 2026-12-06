@@ -23,7 +23,7 @@ import { Phys } from './Phys';
 import { Lane, type LaneShared } from './Lane';
 import { LedScreen } from './Led';
 import { halfPipe, pinGeometry } from './models';
-import { approachTexture, ballTexture, blobTexture, carpetTexture, laneNumberTexture, laneTexture } from './textures';
+import { approachTexture, ballMaterial, blobTexture, carpetTexture, laneNumberTexture, laneTexture } from './textures';
 
 const HALL_HALF = 2 * LANE_PITCH + 1.35;
 const CEIL = 3.4;
@@ -480,7 +480,7 @@ export class World {
       for (let k = 0; k < 2; k++) {
         // never the same colour as the lane balls beside them (lanes 1-2: pink, green; 3-4: blue, violet)
         const acc = pair === 0 ? [0x2f6bff, 0xffb347][k] : [0xffb347, NEON.green][k];
-        const m = new THREE.MeshPhysicalMaterial({ map: ballTexture(acc, 50 + pair * 3 + k), roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03, emissive: acc, emissiveIntensity: 0 });
+        const m = ballMaterial(acc, 50 + pair * 3 + k, { emissive: acc, emissiveIntensity: 0 });
         const b = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 40, 28), m);
         b.position.set(x, TRAY_Y + 0.03 + BALL_R - 0.01, RETURN_Z + 0.58 + k * 0.24);
         b.rotation.set(k * 2, k * 1.3, 0);
@@ -540,7 +540,7 @@ export class World {
       const x = this.returnX(pair);
       const rack = new THREE.Vector3(x, 0.6 + 0.03 + BALL_R - 0.01, RETURN_Z + (left ? 0.07 : 0.33));
       const hood = new THREE.Vector3(x, 0.6 + BALL_R, RETURN_Z - 0.3);
-      const mat = new THREE.MeshPhysicalMaterial({ map: ballTexture(ACCENTS[i], 11 + i), roughness: 0.1, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.03 });
+      const mat = ballMaterial(ACCENTS[i], 11 + i, { metalness: 0.05 });
       const lane = new Lane(i, laneX(i), ACCENTS[i], this.phys, sh, mat, rack, hood);
       this.scene.add(lane.group);
       this.lanes.push(lane);
