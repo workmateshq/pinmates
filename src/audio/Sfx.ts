@@ -6,11 +6,13 @@
  */
 import crashUrl from '../sfx/bowling-pins-strike.mp3';
 import pinUrl from '../sfx/single-pin.mp3';
+import applauseUrl from '../sfx/applause.mp3';
 
 let ac: AudioContext | null = null;
 /** recordings, decoded once the context exists */
 let crashBuf: AudioBuffer | null = null;
 let pinBuf: AudioBuffer | null = null;
+let applauseBuf: AudioBuffer | null = null;
 let loaded = false;
 let master: GainNode | null = null;
 let noiseBuf: AudioBuffer | null = null;
@@ -69,6 +71,7 @@ function ctx(): AudioContext | null {
       fetch(url).then((r) => r.arrayBuffer()).then((b) => a.decodeAudioData(b)).then(set).catch(() => {});
     load(crashUrl, (b) => { crashBuf = b; });
     load(pinUrl, (b) => { pinBuf = b; });
+    load(applauseUrl, (b) => { applauseBuf = b; });
   }
   if (ac.state === 'suspended') void ac.resume();
   return ac;
@@ -116,6 +119,17 @@ let far = 1;
 export function setFar(v: number) { far = v; }
 
 export const Sfx = {
+  /** you won: the crowd applauds */
+  applause() {
+    const a = ctx(); if (!a || !master || !applauseBuf) return;
+    const src = a.createBufferSource();
+    src.buffer = applauseBuf;
+    const g = a.createGain();
+    g.gain.value = 0.9;
+    src.connect(g).connect(master);
+    src.start(a.currentTime + 0.05);
+  },
+
   /**
    * A pin landing on the deck as it falls: the recorded knock, as loud as the
    * impact, with a touch of the room. `force` is the contact force (N).

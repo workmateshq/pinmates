@@ -8,6 +8,7 @@ import type { Game, Standing } from '../game/Game';
 import { online, avatarUrl } from '../net/Online';
 import { setSfxOn, Sfx } from '../audio/Sfx';
 import { Music } from '../audio/Music';
+import { confettiCannons } from './Confetti';
 
 type Screen = 'title' | 'lobby' | 'results' | 'none';
 
@@ -94,7 +95,14 @@ export class UI {
       this.game.startCountdown();
       this.show('none');
     };
-    game.onEnd = (s) => { this.standings = s; this.fillResults(); this.show('results'); };
+    game.onEnd = (s) => {
+      this.standings = s;
+      this.fillResults();
+      this.show('results');
+      // you won (top score, ties included): confetti cannons and applause
+      const me = s.find((x) => x.me);
+      if (me && me.score >= s[0].score) { confettiCannons(); Sfx.applause(); }
+    };
     game.onToast = (t, big) => this.toast(t, big);
 
     // a /pinmates/<room> link (404.html turns it into ?room=), or an embedding

@@ -1,7 +1,8 @@
 /**
- * Round music: the tracks in src/music, one per round, in order, then back to
- * the first. A track starts with the countdown, drops back under the results
- * and stops on the menu. Plain <audio> elements, bundled by Vite.
+ * Game music: the tracks in src/music, rotating. Each game starts on the next
+ * track; when a track finishes the next one plays, round and round, until
+ * the menu. It drops back under the results. Plain <audio> elements, bundled
+ * by Vite.
  */
 import hype from '../music/hitslab-trap-trap-hype-beat.mp3';
 import trap from '../music/playstarz_music-trap-basketball-beat-music.mp3';
@@ -15,6 +16,8 @@ let round = -1;
 let el: HTMLAudioElement | null = null;
 let fadeTimer = 0;
 let muted = false;
+/** the volume tracks play at right now (the game, or under the results) */
+let level = LEVEL_ROUND;
 
 function fadeTo(target: number, secs: number, then?: () => void) {
   clearInterval(fadeTimer);
@@ -28,26 +31,36 @@ function fadeTo(target: number, secs: number, then?: () => void) {
   }, 30);
 }
 
+/** the next track in the rotation, from the top; when it ends, the one after */
+function play() {
+  clearInterval(fadeTimer);
+  el?.pause();
+  round = (round + 1) % TRACKS.length;
+  const a = new Audio(TRACKS[round]);
+  el = a;
+  a.volume = level;
+  a.muted = muted;
+  a.addEventListener('ended', () => { if (el === a) play(); });
+  void a.play().catch(() => { /* no gesture yet: stays silent */ });
+}
+
 export const Music = {
   /** the music toggle */
   setMuted(m: boolean) { muted = m; if (el) el.muted = m; },
-  /** a round is starting: the next track, from the top */
+  /** a game is starting: the next track, from the top */
   nextRound() {
-    clearInterval(fadeTimer);
-    el?.pause();
-    round = (round + 1) % TRACKS.length;
-    el = new Audio(TRACKS[round]);
-    el.loop = true;          // a track shorter than a round just carries on
-    el.volume = LEVEL_ROUND;
-    el.muted = muted;
-    void el.play().catch(() => { /* no gesture yet: stays silent */ });
+    level = LEVEL_ROUND;
+    play();
   },
   /** the round is over: sit under the results */
-  results() { fadeTo(LEVEL_RESULTS, 1.2); },
+  results() { level = LEVEL_RESULTS; fadeTo(LEVEL_RESULTS, 1.2); },
   /** back to the menu: fade out and stop */
   stop() {
     const a = el;
     if (!a) return;
-    fadeTo(0, 0.6, () => { a.pause(); if (el === a) el = null; });
+    el = null;   // so its 'ended' doesn't start the next one
+    const fade = () => { a.volume = Math.max(0, a.volume - 0.05); if (a.volume > 0) setTimeout(fade, 30); else a.pause(); };
+    clearInterval(fadeTimer);
+    fade();
   },
 };
