@@ -1,9 +1,10 @@
 /**
- * Hoopmates online: rooms, the ready-up, and the two things a round sends —
- * shots (so everyone sees your ball in your cage) and scores.
+ * Pinmates online: rooms, the ready-up, and the two things a game sends —
+ * shots (so everyone sees your ball roll down your lane) and rolls (your
+ * score sheet and the pins you left, which everyone's copy of your lane
+ * snaps to, so nobody's physics decides anyone else's score).
  *
- * A room's slots are its lobby order: slot 0 is the first cage, and so on.
- * Each player shoots in their own cage; nobody simulates anyone else's score.
+ * A room's slots are its lobby order; each player bowls on their own lane.
  */
 import { Net, normaliseRoomName } from './Net';
 import { MAX_PLAYERS, type LobbyPayload, type RoomPlayer } from './Room';
@@ -13,7 +14,8 @@ export function avatarUrl(name: string) {
   return `https://api.dicebear.com/10.x/initial-face/svg?seed=${encodeURIComponent(name || 'player')}`;
 }
 
-export interface ShotMsg { from: string; p: number[]; v: number[] }
+export interface ShotMsg { from: string; p: number[]; v: number[]; w: number[] }
+export interface RollMsg { from: string; rolls: number[]; mask: number; rack: 'full' | 'keep' | 'done'; score: number }
 
 class Online {
   private net = new Net();
@@ -22,7 +24,7 @@ class Online {
   busy = false;
   status = '';
   error = '';
-  /** a link room (/hoopmates/mate): re-entered if its host leaves */
+  /** a link room (/pinmates/mate): re-entered if its host leaves */
   linkRoom = '';
   /** the lineup of the round in play (lobby order at 'go') */
   lineup: RoomPlayer[] = [];
@@ -30,14 +32,14 @@ class Online {
   onChange: () => void = () => {};
   onRound: (lineup: RoomPlayer[]) => void = () => {};
   onShot: (m: ShotMsg) => void = () => {};
-  onScore: (from: string, score: number) => void = () => {};
+  onRoll: (m: RollMsg) => void = () => {};
 
   constructor() {
     this.net.on('status', (s: string) => { this.status = s; this.onChange(); });
     this.net.on('lobbyUpdate', (l: LobbyPayload) => { this.lobby = l; this.onChange(); this.maybeStart(); });
     this.net.on('go', (m: { lineup: RoomPlayer[] }) => this.startRound(m.lineup));
     this.net.on('shot', (m: ShotMsg) => this.onShot(m));
-    this.net.on('score', (m: { from: string; score: number }) => this.onScore(m.from, m.score));
+    this.net.on('roll', (m: RollMsg) => this.onRoll(m));
     this.net.on('disconnect', (why: string) => this.closed(why));
   }
 
@@ -130,8 +132,8 @@ class Online {
     if (this.isHost) this.net.send({ type: 'lobby' });
   }
 
-  sendShot(p: number[], v: number[]) { this.net.send({ type: 'shot', p, v }); }
-  sendScore(score: number) { this.net.send({ type: 'score', score }); }
+  sendShot(p: number[], v: number[], w: number[]) { this.net.send({ type: 'shot', p, v, w }); }
+  sendRoll(rolls: number[], mask: number, rack: string, score: number) { this.net.send({ type: 'roll', rolls, mask, rack, score }); }
 
   private closed(why: string) {
     const link = this.linkRoom;

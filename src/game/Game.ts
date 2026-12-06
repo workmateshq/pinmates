@@ -1,205 +1,237 @@
 /**
- * The round: input, scoring, the clock, the bonus stretch, the CPU neighbours
- * in a solo game, and other players' shots replayed in their cages online.
+ * The game: who bowls on which lane, picking up and throwing your ball, the
+ * score sheets, the CPU bowlers in a solo game, and other players' balls
+ * replayed on their lanes online.
+ *
+ * Everyone bowls their own ten frames on their own lane at their own pace;
+ * the game ends when every sheet is complete, and the best total wins.
  */
 import * as THREE from 'three';
 import {
-  ACCENTS, BONUS_TIME, COUNTDOWN, HOLD, HOOP_SWING, ROUND_TIME,
+  BALL_R, COUNTDOWN, FULL_RACK, HAND_X, HAND_Z, HEAD_PIN_Z, LANE_W, LANES, PIN_SPOTS, laneX,
 } from './consts';
-import type { Ball, Cage } from './Cage';
-import { idealLaunch, spinBalls, stepCage, type PhysEvents } from './Physics';
+import type { Lane } from './Lane';
+import { Sheet, type Rack } from './Sheet';
 import type { World } from './World';
 import { Sfx, setFar } from '../audio/Sfx';
 import { Music } from '../audio/Music';
-import { online, avatarUrl, type ShotMsg } from '../net/Online';
-import { HOOP_NAMES, type RoomPlayer } from '../net/Room';
+import { online, avatarUrl, type RollMsg, type ShotMsg } from '../net/Online';
+import { PIN_NAMES, type RoomPlayer } from '../net/Room';
 
 export type Phase = 'menu' | 'countdown' | 'playing' | 'over';
 
 export interface Seat {
   id: string;
   name: string;
-  score: number;
-  cage: Cage;
   kind: 'me' | 'bot' | 'remote' | 'empty';
-  /** CPU only: how steady its hands are, and when it next shoots */
+  lane: Lane;
+  sheet: Sheet;
+  /** CPU: how steady its aim is (radians), and when it next bowls */
   skill?: number;
-  /** seconds between a CPU's shots (plus up to `pace` again at random) */
-  pace?: number;
-  nextShot?: number;
+  wait?: number;
+  /** remote: their word on the last ball, and a shot that came in early */
+  pending?: RollMsg | null;
+  queued?: ShotMsg | null;
+  avatar?: string;
+  /** strikes in a row */
+  streak?: number;
 }
 
 export interface Standing { name: string; score: number; me: boolean; bot: boolean }
 
-/** flick speed (screen heights per second) and drag length (screen heights) of a perfect shot */
-const IDEAL_SWIPE = 1.7;
-const IDEAL_DRAG = 0.32;
-/** within this of perfect, the shot is pulled almost onto the make */
-const SWEET = 0.16;
-/** past the sweet zone, how much of the error survives */
-const POWER_KEEP = 0.35;
-/** sideways: a little wobble in a straight swipe is ignored */
-const AIM_DEADZONE = 0.14;
-const AIM_KEEP = 0.45;
+/** flick speed (screen heights per second) and drag length (screen heights) of an ideal ball */
+const IDEAL_SWIPE = 1.6;
+const IDEAL_DRAG = 0.3;
 /** stuck-to-the-mouse ball: upward speed (screen heights / s) that counts as a flick */
 const STICKY_FLICK = 0.8;
-/** a 60 ms peak reads hotter than the 100 ms average a drag is judged on */
 const STICKY_PEAK_SCALE = 0.75;
-const LAUNCH_ANGLE = (60 * Math.PI) / 180;
-const BEST_KEY = 'hoopmates.best';
+const BEST_KEY = 'pinmates.best';
+/** the release point: just past the foul line */
+const RELEASE_Z = -0.3;
 
-const _v = new THREE.Vector3();
+/** which pins touch which (for splits) */
+const ADJ = [[1, 2], [0, 2, 3, 4], [0, 1, 4, 5], [1, 4, 6, 7], [1, 2, 3, 5, 7, 8], [2, 4, 8, 9], [3, 7], [3, 4, 6, 8], [4, 5, 7, 9], [5, 8]];
+
 const _ndc = new THREE.Vector2();
 const _ray = new THREE.Raycaster();
 const _hit = new THREE.Vector3();
-/** the upright plane the held ball moves on (z = HOLD.z) */
-const _holdPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -HOLD.z);
-/** how far the held ball may go: inside the cage walls, above the counter */
-const HOLD_X_MAX = 0.62;
-const HOLD_Y_MIN = 1.0;
-const HOLD_Y_MAX = 1.75;
-const _from = new THREE.Vector3();
+const _plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -HAND_Z);
 
-function gauss() {
-  return (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
+function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) * 1.15; }
+function popcount(m: number) { let n = 0; while (m) { n += m & 1; m >>= 1; } return n; }
+
+/** a split: the head pin down, and what's left in two or more separate groups */
+export function isSplit(mask: number) {
+  if (mask & 1 || popcount(mask) < 2) return false;
+  const seen = new Set<number>();
+  let groups = 0;
+  for (let k = 0; k < 10; k++) {
+    if (!(mask & (1 << k)) || seen.has(k)) continue;
+    groups++;
+    const st = [k];
+    while (st.length) {
+      const p = st.pop()!;
+      if (seen.has(p)) continue;
+      seen.add(p);
+      for (const q of ADJ[p]) if (mask & (1 << q) && !seen.has(q)) st.push(q);
+    }
+  }
+  return groups > 1;
 }
 
 export class Game {
   phase: Phase = 'menu';
   seats: Seat[] = [];
-  timeLeft = ROUND_TIME;
   countdown = 0;
-  streak = 0;
+  /** seconds since the game went live */
+  playT = 0;
   best = 0;
-  banner = '';
-  private bannerT = 0;
-  private overT = 0;
   private t = 0;
-  private held: Ball | null = null;
-  /** the held ball follows the mouse with no button down (after a click) */
+  private overT = 0;
+  private lastBeep = 0;
+  private online = false;
+  private held = false;
   private sticky = false;
   private flickPeak = 0;
   private samples: { t: number; x: number; y: number }[] = [];
-  /** last flick, for the test harness */
-  lastFlick = { vy: 0, up: 0, power: 0 };
   private down: { x: number; y: number; t: number } | null = null;
-  private lastBeep = 0;
-  private online = false;
-  /** each ball's previous state, to catch a miss (flying -> return unscored) */
-  private prevState = new Map<Ball, string>();
+  private toldWaiting = false;
+  /** last throw, for the test harness */
+  lastThrow = { speed: 0, angle: 0, hook: 0, power: 0 };
 
   onEnd: (s: Standing[]) => void = () => {};
   onToast: (text: string, big?: boolean) => void = () => {};
 
   constructor(readonly world: World) {
     try { this.best = parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0; } catch { /* */ }
+    world.createLanes((lane) => {
+      lane.onSettled = (mask) => this.settled(lane, mask);
+      lane.onBallBack = () => this.atVolume(lane, () => Sfx.ballBack());
+      lane.onSweep = () => this.atVolume(lane, () => Sfx.sweep());
+    });
+    world.phys.onHit = (a, b, force) => {
+      const tag = a?.kind !== 'static' && a ? a : b;
+      if (!tag) return;
+      const byBall = a?.kind === 'ball' || b?.kind === 'ball';
+      const pinInvolved = a?.kind === 'pin' || b?.kind === 'pin';
+      if (!pinInvolved) return;
+      const lane = this.world.lanes[tag.lane];
+      this.atVolume(lane, () => Sfx.pin(force, byBall));
+      if (byBall && lane.index === this.world.mine && force > 1500) this.world.bump(0.18);
+    };
     const el = world.renderer.domElement;
     el.addEventListener('pointerdown', (e) => this.pointerDown(e));
     addEventListener('pointermove', (e) => this.pointerMove(e));
     addEventListener('pointerup', (e) => this.pointerUp(e));
     addEventListener('pointercancel', () => this.cancelHold());
     online.onShot = (m) => this.remoteShot(m);
-    online.onScore = (from, score) => {
-      const s = this.seats.find((x) => x.id === from);
-      if (s && s.kind === 'remote') s.score = score;
-    };
+    online.onRoll = (m) => this.remoteRoll(m);
     this.setupSolo('');
   }
 
   get me(): Seat | undefined { return this.seats.find((s) => s.kind === 'me'); }
-  get myScore() { return this.me?.score ?? 0; }
-  get onFire() { return this.streak >= 3; }
-  get bonus() { return this.phase === 'playing' && this.timeLeft <= BONUS_TIME; }
+  get myScore() { return this.me?.sheet.total ?? 0; }
+
+  private atVolume(lane: Lane, fn: () => void) {
+    const d = Math.abs(lane.index - this.world.mine);
+    setFar(d === 0 ? 1 : d === 1 ? 0.28 : 0.14);
+    fn();
+    setFar(1);
+  }
 
   // ---------------------------------------------------------------- setup
 
-  /** you in the middle, a CPU either side */
+  private seat(lane: number, id: string, name: string, kind: Seat['kind'], skill?: number): Seat {
+    const s: Seat = { id, name, kind, lane: this.world.lanes[lane], sheet: new Sheet(), skill, pending: null, queued: null };
+    if (kind === 'remote' || kind === 'bot') s.avatar = avatarUrl(name);
+    return s;
+  }
+
+  /** you on lane 2, a CPU either side, lane 4 open */
   setupSolo(name: string) {
     this.online = false;
-    this.world.layout(3, 1);
-    const c = this.world.cages;
-    // the two CPUs get a pair of the room names, different every game
-    const pool = HOOP_NAMES.filter((n) => n !== name);
+    const pool = PIN_NAMES.filter((n) => n !== name);
     const a = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
     const b = pool[Math.floor(Math.random() * pool.length)];
     this.seats = [
-      { id: 'cpu1', name: a, score: 0, cage: c[0], kind: 'bot', skill: 0.067, pace: 1.1, nextShot: 1.4 },
-      { id: 'me', name: name || 'You', score: 0, cage: c[1], kind: 'me' },
-      { id: 'cpu2', name: b, score: 0, cage: c[2], kind: 'bot', skill: 0.05, pace: 1.0, nextShot: 2 },
+      this.seat(0, 'cpu1', a, 'bot', 0.011),
+      this.seat(1, 'me', name || 'You', 'me'),
+      this.seat(2, 'cpu2', b, 'bot', 0.014),
+      this.seat(3, 'empty3', '', 'empty'),
     ];
-    this.dressCages();
+    this.world.setMine(1, true);
+    this.resetLanes();
   }
 
-  /** online: one cage per player in lobby order, yours where your slot is */
+  /** online: one lane per player in lobby order (two players take the middle lanes) */
   setupOnline(lineup: RoomPlayer[]) {
-    // On your own in a room: play it like solo — the middle hoop, a CPU either
-    // side — but stay "online" so the room's round flow (scores, results,
-    // ready-up for the next round) still runs.
     if (lineup.length === 1 && lineup[0].id === online.myId) {
+      // on your own in a room: play it like solo, but stay "online" so the
+      // room's flow (results, ready-up for the next game) still runs
       this.setupSolo(lineup[0].name);
       this.online = true;
       return;
     }
     this.online = true;
-    const mine = Math.max(0, lineup.findIndex((p) => p.id === online.myId));
-    this.world.layout(lineup.length, mine);
-    const c = this.world.cages;
-    this.seats = c.map((cage, i) => {
-      const p = lineup[i];
-      if (!p) return { id: 'empty' + i, name: '', score: 0, cage, kind: 'empty' as const };
-      return { id: p.id, name: p.name, score: 0, cage, kind: p.id === online.myId ? 'me' as const : 'remote' as const };
-    });
-    this.dressCages();
+    const first = lineup.length <= 2 ? 1 : 0;
+    this.seats = [];
+    let mine = 1;
+    for (let i = 0; i < LANES; i++) {
+      const p = lineup[i - first];
+      if (!p) { this.seats.push(this.seat(i, 'empty' + i, '', 'empty')); continue; }
+      const me = p.id === online.myId;
+      if (me) mine = i;
+      this.seats.push(this.seat(i, p.id, p.name, me ? 'me' : 'remote'));
+    }
+    this.world.setMine(mine, true);
+    this.resetLanes();
   }
 
-  private dressCages() {
-    this.seats.forEach((s, i) => {
-      s.cage.setAccent(ACCENTS[i % ACCENTS.length]);
-      s.cage.setActive(s.kind !== 'empty');
-      if (s.kind === 'empty' || s.kind === 'me') s.cage.setNameTag('');
-      else {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.src = avatarUrl(s.name);
-        s.cage.setNameTag(s.name, img);
-      }
-      s.cage.resetBalls();
-    });
-    this.prevState.clear();
+  private resetLanes() {
+    for (const s of this.seats) {
+      s.sheet.reset();
+      s.lane.reset();
+      s.pending = null; s.queued = null; s.wait = undefined; s.streak = 0;
+      this.world.leds[s.lane.index].clear();
+    }
+    this.held = false;
+    this.down = null;
   }
 
-  // ---------------------------------------------------------------- round flow
+  // ---------------------------------------------------------------- game flow
 
   startCountdown() {
-    this.held = null;
-    this.down = null;
-    for (const s of this.seats) { s.score = 0; s.cage.resetBalls(); s.cage.setFire(false); }
-    this.streak = 0;
-    this.timeLeft = ROUND_TIME;
+    this.resetLanes();
+    this.toldWaiting = false;
     this.countdown = COUNTDOWN;
     this.lastBeep = COUNTDOWN + 1;
     this.phase = 'countdown';
+    this.world.camMode = 'approach';
     Music.nextRound();
-    this.banner = '';
     online.roundLive = this.online;
   }
 
   toMenu() {
     this.phase = 'menu';
     Music.stop();
-    this.held = null;
     online.roundLive = false;
-    for (const s of this.seats) s.cage.resetBalls();
+    this.resetLanes();
+    this.world.camMode = 'approach';
+  }
+
+  private seatDone(s: Seat) {
+    if (s.kind === 'empty') return true;
+    if (s.sheet.done) return true;
+    // someone who left the room mid-game is done
+    if (s.kind === 'remote' && online.lobby && !online.lobby.players.some((p) => p.id === s.id)) return true;
+    return false;
   }
 
   private end() {
     this.phase = 'over';
-    Music.results();
     this.overT = 0;
-    this.held = null;
-    Sfx.buzzer();
-    this.flash('GAME OVER', 3);
-    for (const s of this.seats) s.cage.setFire(false);
+    Music.results();
+    Sfx.fanfare();
     if (this.myScore > this.best) {
       this.best = this.myScore;
       try { localStorage.setItem(BEST_KEY, String(this.best)); } catch { /* */ }
@@ -208,26 +240,108 @@ export class Game {
 
   private finish() {
     online.roundLive = false;
-    if (this.online) { online.sendScore(this.myScore); online.roundOver(); }
+    if (this.online) online.roundOver();
     const standings = this.seats
       .filter((s) => s.kind !== 'empty')
-      .map((s) => ({ name: s.name, score: s.score, me: s.kind === 'me', bot: s.kind === 'bot' }))
+      .map((s) => ({ name: s.name, score: s.sheet.total, me: s.kind === 'me', bot: s.kind === 'bot' }))
       .sort((a, b) => b.score - a.score);
     this.onEnd(standings);
   }
 
-  private flash(text: string, secs = 1.4) { this.banner = text; this.bannerT = secs; }
+  // ---------------------------------------------------------------- a ball settles
+
+  private seatOf(lane: Lane) { return this.seats.find((s) => s.lane === lane); }
+
+  private settled(lane: Lane, mask: number) {
+    const s = this.seatOf(lane);
+    if (!s || s.kind === 'empty') { lane.sweep(true, 0); return; }
+    if (s.kind === 'remote') {
+      // their word decides it; if it's not in yet, wait for it
+      if (s.pending) this.applyRemote(s);
+      return;
+    }
+    const before = lane.standingBefore;
+    const left = mask & before;
+    const knocked = popcount(before) - popcount(left);
+    const firstBall = before === FULL_RACK;
+    const rack = s.sheet.add(knocked);
+    this.pinsetter(s, rack, left);
+    if (s.kind === 'me' && this.online) online.sendRoll(s.sheet.rolls, left, rack, s.sheet.total);
+    this.call(s, knocked, firstBall, left, rack);
+  }
+
+  /** the call: on the lane's LED screen, and for your own lane a toast and a jingle */
+  private call(s: Seat, knocked: number, firstBall: boolean, left: number, rack: Rack) {
+    const led = this.world.leds[s.lane.index];
+    const me = s.kind === 'me';
+    if (firstBall && knocked === 10) {
+      s.streak = (s.streak ?? 0) + 1;
+      const words = ['STRIKE!', 'STRIKE!', 'DOUBLE!', 'TURKEY!'];
+      const w = s.streak < words.length ? words[s.streak] : `${s.streak}-BAGGER!`;
+      led.say(w, 'rainbow', 3.4, true);
+      if (s.streak === 1 && Math.random() < 0.5) led.say(['BOOM!', 'NAILED IT', 'KABOOM!', 'PERFECT'][Math.floor(Math.random() * 4)], 'pink', 1.8);
+      if (me) { this.onToast(w, true); Sfx.strike(); this.world.bump(0.35); }
+    } else {
+      s.streak = 0;
+      if (!firstBall && left === 0) {
+        led.say('SPARE!', 'green', 2.8, true);
+        if (me) { this.onToast('SPARE!', true); Sfx.spare(); }
+      } else if (knocked === 0) {
+        const g = s.lane.gutter;
+        led.say(g ? 'GUTTER BALL' : 'MISS', 'red', g ? 3 : 2);
+        if (me) { this.onToast(g ? 'GUTTER' : 'MISS'); if (g) Sfx.gutter(); }
+      } else if (firstBall && isSplit(left)) {
+        led.say('SPLIT!', 'pink', 2.4);
+        led.say(`${knocked} PINS`, 'amber', 1.6);
+        if (me) this.onToast(`${knocked} · SPLIT`);
+      } else {
+        led.say(knocked === 1 ? '1 PIN' : `${knocked} PINS`, 'amber', 2.2);
+        if (firstBall && knocked === 9) led.say('SO CLOSE', 'blue', 1.6);
+        else if (firstBall && left) led.say('PICK IT UP', 'blue', 1.6);
+        if (me) this.onToast(String(knocked));
+      }
+    }
+    if (rack === 'done') led.say(`FINAL ${s.sheet.total}`, 'blue', 4);
+  }
+
+  /** the pinsetter does what the sheet says */
+  private pinsetter(s: Seat, rack: Rack, left: number) {
+    s.lane.sweep(rack !== 'keep', left, rack === 'done' ? 'off' : 'ready');
+  }
+
+  private applyRemote(s: Seat) {
+    const m = s.pending!;
+    s.pending = null;
+    const firstBall = s.lane.standingBefore === FULL_RACK;
+    const newRoll = m.rolls.length > s.sheet.rolls.length;
+    s.sheet.rolls = m.rolls.slice();
+    this.pinsetter(s, m.rack, m.mask);
+    if (newRoll) this.call(s, m.rolls[m.rolls.length - 1], firstBall, m.mask, m.rack);
+  }
+
+  // ---------------------------------------------------------------- online
+
+  private remoteShot(m: ShotMsg) {
+    const s = this.seats.find((x) => x.id === m.from);
+    if (!s || s.kind !== 'remote') return;
+    if (!s.lane.canBowl) { s.queued = m; return; }
+    s.lane.bowl(new THREE.Vector3().fromArray(m.p), new THREE.Vector3().fromArray(m.v), new THREE.Vector3().fromArray(m.w));
+  }
+
+  private remoteRoll(m: RollMsg) {
+    const s = this.seats.find((x) => x.id === m.from);
+    if (!s || s.kind !== 'remote') return;
+    s.pending = m;
+    // our replay has already settled, or their shot never reached us: act on it now
+    if (s.lane.state === 'settled' || (s.lane.state === 'ready' && !s.queued)) this.applyRemote(s);
+  }
 
   // ---------------------------------------------------------------- input
 
-  private canShoot() { return this.phase === 'playing' || this.phase === 'menu'; }
-
   private pointerDown(e: PointerEvent) {
-    if (!this.canShoot()) return;
+    if (this.phase !== 'playing') return;
     const now = performance.now();
     if (this.held) {
-      // A ball stuck to the mouse: pressing again turns it into a normal
-      // drag-and-release from here.
       if (!this.sticky) return;
       this.sticky = false;
       this.down = { x: e.clientX, y: e.clientY, t: now };
@@ -235,43 +349,33 @@ export class Game {
       return;
     }
     const me = this.me;
-    if (!me) return;
-    const b = me.cage.takeRackBall();
-    if (!b) return;
-    b.state = 'held';
-    this.held = b;
+    if (!me || !me.lane.take()) return;
+    Sfx.pickup();
+    this.held = true;
     this.sticky = false;
     this.down = { x: e.clientX, y: e.clientY, t: now };
     this.samples = [{ t: now, x: e.clientX, y: e.clientY }];
-    this.placeHeld(e.clientX, e.clientY);
+    this.placeHand(e.clientX, e.clientY);
   }
 
   private pointerMove(e: PointerEvent) {
     if (!this.held || !this.down) return;
     const now = performance.now();
     this.samples.push({ t: now, x: e.clientX, y: e.clientY });
-    while (this.samples.length > 2 && now - this.samples[0].t > 160) this.samples.shift();
-    const H = innerHeight;
+    while (this.samples.length > 2 && now - this.samples[0].t > 700) this.samples.shift();
     if (this.sticky) {
-      // Stuck to the mouse: the ball follows it, and moving down just re-bases
-      // the flick, so you can line up without a button held.
-      if (e.clientY > this.down.y) { this.down.y = e.clientY; this.flickPeak = 0; }
+      if (e.clientY > this.down.y) { this.down = { x: e.clientX, y: e.clientY, t: now }; this.flickPeak = 0; this.samples = [{ t: now, x: e.clientX, y: e.clientY }]; }
       const vy = this.flickSpeed(now, 60);
       if (vy > STICKY_FLICK) this.flickPeak = Math.max(this.flickPeak, vy);
-      const up = (this.down.y - e.clientY) / H;
-      // The flick is over once the mouse slows right down, or has gone far
-      // enough: that's the release.
+      const up = (this.down.y - e.clientY) / innerHeight;
       if (this.flickPeak > 0 && (vy < this.flickPeak * 0.35 || up > 0.5)) {
-        // judged on the flick's peak: by the time the mouse has slowed, the
-        // last 100 ms are mostly the slow-down
         this.release(now, e.clientX, e.clientY, this.flickPeak * STICKY_PEAK_SCALE);
         return;
       }
     }
-    this.placeHeld(e.clientX, e.clientY);
+    this.placeHand(e.clientX, e.clientY);
   }
 
-  /** upward speed (screen heights / s) over the last `ms` of samples */
   private flickSpeed(now: number, ms: number) {
     let i = this.samples.length - 1;
     while (i > 0 && now - this.samples[i - 1].t < ms) i--;
@@ -280,47 +384,34 @@ export class Game {
     return (a.y - z.y) / innerHeight / dt;
   }
 
-  /** the ball rides up with your finger a little, so the drag feels held */
-  /**
-   * The held ball sits right under the cursor / finger: the pointer's ray onto
-   * the upright plane through the hand position, kept inside the cage. (It
-   * used to start at a fixed spot and move a third as far as the drag, so it
-   * never lined up with the pointer and was easy to drop.)
-   */
-  private placeHeld(px: number, py: number) {
-    const b = this.held!;
+  /** the held ball sits under the pointer, on an upright plane in front of you */
+  private placeHand(px: number, py: number) {
+    const lane = this.me!.lane;
     _ndc.set((px / innerWidth) * 2 - 1, -(py / innerHeight) * 2 + 1);
     _ray.setFromCamera(_ndc, this.world.camera);
-    if (!_ray.ray.intersectPlane(_holdPlane, _hit)) return;
-    b.pos.set(
-      Math.max(-HOLD_X_MAX, Math.min(HOLD_X_MAX, _hit.x)),
-      Math.max(HOLD_Y_MIN, Math.min(HOLD_Y_MAX, _hit.y)),
-      HOLD.z,
+    if (!_ray.ray.intersectPlane(_plane, _hit)) return;
+    const x0 = laneX(lane.index);
+    lane.hand.set(
+      THREE.MathUtils.clamp(_hit.x, x0 - HAND_X, x0 + HAND_X),
+      THREE.MathUtils.clamp(_hit.y, 0.55, 1.1),
+      HAND_Z,
     );
   }
 
   private cancelHold() {
-    const b = this.held;
-    if (!b) return;
-    // claim a slot that's free NOW: while it was in your hand a returning ball
-    // may have taken the one it came from, and the two ended up inside each other
-    b.slot = this.me!.cage.freeSlot(b);
-    b.state = 'return';
-    b.retFrom.copy(b.pos);
-    b.retT = 0;
-    this.held = null;
+    if (!this.held) return;
+    this.me?.lane.putBack();
+    this.held = false;
     this.sticky = false;
     this.down = null;
   }
 
   private pointerUp(e: PointerEvent) {
-    const b = this.held;
-    if (!b || !this.down || this.sticky) return;
+    if (!this.held || !this.down || this.sticky) return;
     const now = performance.now();
-    const H = innerHeight;
-    // A click (press and let go without moving): the ball sticks to the mouse,
-    // and a flick up throws it. Easier than holding the button through a drag.
-    const moved = Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) / H;
+    // a click (press and let go without moving): the ball sticks to the mouse,
+    // and a flick up bowls it
+    const moved = Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) / innerHeight;
     if (moved < 0.025 && now - this.down.t < 400) {
       this.sticky = true;
       this.flickPeak = 0;
@@ -331,14 +422,17 @@ export class Game {
     this.release(now, e.clientX, e.clientY);
   }
 
-  /** let go of the held ball at (x, y): a shot if it was a flick, else it rolls back */
+  /**
+   * Let go: a flick up bowls the ball. How fast and far you flicked sets its
+   * speed, the flick's sideways lean its angle, and a curve in the swipe
+   * (bowed out to the right, like a hand coming round the ball) puts hook on it.
+   */
   private release(now: number, x: number, y: number, vyOverride?: number) {
-    const b = this.held;
-    if (!b || !this.down) return;
+    const me = this.me;
+    if (!me || !this.down) return;
     this.samples.push({ t: now, x, y });
     const H = innerHeight;
     const totalUp = (this.down.y - y) / H;
-    // the flick: speed over the last ~100 ms of the drag
     let i = this.samples.length - 1;
     while (i > 0 && now - this.samples[i - 1].t < 100) i--;
     const a = this.samples[Math.max(0, i - 1)], z = this.samples[this.samples.length - 1];
@@ -347,57 +441,63 @@ export class Game {
     const vx = vyOverride ? 0 : (z.x - a.x) / H / dt;
     this.sticky = false;
     if (totalUp < 0.06 || vy < 0.35) { this.cancelHold(); return; }
-    this.held = null;
+    this.held = false;
     this.down = null;
-    // power blends how fast and how far you flicked, so short snappy flicks
-    // and long smooth drags both work
+
+    // the curve: furthest the path bows from the straight line start-to-end
+    const s0 = this.samples[0], s1 = this.samples[this.samples.length - 1];
+    let dev = 0;
+    if (Math.abs(s1.y - s0.y) > 4) {
+      for (const p of this.samples) {
+        const k = (p.y - s0.y) / (s1.y - s0.y);
+        if (k < 0.05 || k > 0.95) continue;
+        const d = (p.x - (s0.x + (s1.x - s0.x) * k)) / H;
+        if (Math.abs(d) > Math.abs(dev)) dev = d;
+      }
+    }
+    const hook = Math.abs(dev) < 0.015 ? 0 : THREE.MathUtils.clamp((dev - Math.sign(dev) * 0.015) * 9, -1, 1);
     const power = 0.55 * (vy / IDEAL_SWIPE) + 0.45 * (totalUp / IDEAL_DRAG);
-    this.lastFlick = { vy, up: totalUp, power };
-    this.shoot(this.me!.cage, b, power, vx / vy, true);
+    const speed = THREE.MathUtils.clamp(7.8 * Math.pow(Math.max(0.3, power), 0.5), 4.2, 10.5);
+    const angle = THREE.MathUtils.clamp((vx / Math.max(vy, 0.5)) * 0.06, -0.055, 0.055);
+    this.lastThrow = { speed, angle, hook, power };
+    this.bowlFrom(me, me.lane.hand.x, speed, angle, hook);
   }
 
-  /**
-   * Turn a flick into a launch. `power` 1 = perfect; `side` = sideways over up.
-   * Both are pulled toward a make, so a decent flick goes in and a wild one
-   * still looks like the flick it was.
-   */
-  private shoot(cage: Cage, b: Ball, power: number, side: number, mine: boolean) {
-    const d = Math.max(-0.6, Math.min(0.9, power - 1));
-    const ad = Math.abs(d);
-    const p = 1 + Math.sign(d) * (ad <= SWEET ? ad * 0.1 : SWEET * 0.1 + (ad - SWEET) * POWER_KEEP);
-    let s = Math.abs(side) < AIM_DEADZONE ? 0 : (side - Math.sign(side) * AIM_DEADZONE) * AIM_KEEP;
-    s = Math.max(-0.4, Math.min(0.4, s));
-    _from.copy(b.pos);
-    if (!idealLaunch(_from, cage.hoopX, LAUNCH_ANGLE, _v)) return this.cancelHold();
-    _v.multiplyScalar(p * (1 + (Math.random() - 0.5) * 0.012));
-    _v.applyAxisAngle(THREE.Object3D.DEFAULT_UP, -s);
-    this.launch(cage, b, _from, _v);
-    if (mine && this.online) online.sendShot(_from.toArray(), _v.toArray());
+  /** start a ball: from `x` at the foul line, at `speed` and `angle`, with `hook` (-1..1, + hooks left) */
+  private bowlFrom(s: Seat, x: number, speed: number, angle: number, hook: number) {
+    const x0 = laneX(s.lane.index);
+    const px = THREE.MathUtils.clamp(x, x0 - LANE_W / 2 + BALL_R + 0.02, x0 + LANE_W / 2 - BALL_R - 0.02);
+    const p = new THREE.Vector3(px, BALL_R + 0.003, RELEASE_Z);
+    const d = new THREE.Vector3(Math.sin(angle), 0, -Math.cos(angle));
+    const v = d.clone().multiplyScalar(speed);
+    // a quarter of full forward roll, plus side rotation for the hook
+    const roll = new THREE.Vector3(0, 1, 0).cross(d).multiplyScalar(0.25 * speed / BALL_R);
+    const w = roll.add(d.clone().multiplyScalar(-hook * 26));
+    if (!s.lane.bowl(p, v, w)) return;
+    this.atVolume(s.lane, () => setTimeout(() => Sfx.drop(), s.kind === 'me' ? 260 : 700));
+    if (s.kind === 'me' && this.online) online.sendShot(p.toArray(), v.toArray(), w.toArray());
   }
 
-  private launch(cage: Cage, b: Ball, from: THREE.Vector3, vel: THREE.Vector3) {
-    b.pos.copy(from);
-    b.vel.copy(vel);
-    b.state = 'flying';
-    b.scored = false;
-    b.touchedRim = false;
-    b.touchedBoard = false;
-    b.age = 0;
-    b.lastY = from.y;
-    b.sfxT = 0;
-    // backspin, as a real release has
-    b.spinAxis.set(1, 0, 0);
-    b.spin = 12;
-    void cage;
-  }
-
-  private remoteShot(m: ShotMsg) {
-    const s = this.seats.find((x) => x.id === m.from);
-    if (!s || s.kind !== 'remote') return;
-    const b = s.cage.takeRackBall() ?? s.cage.balls.find((x) => x.state === 'return') ?? s.cage.balls[0];
-    _from.fromArray(m.p);
-    _v.fromArray(m.v);
-    this.launch(s.cage, b, _from, _v);
+  /** a CPU's ball: at the pocket on a full rack, at what's left otherwise */
+  private bot(s: Seat) {
+    const lane = s.lane;
+    const x0 = laneX(lane.index);
+    const left = lane.standingBefore;
+    let tx = 0.06;
+    if (left !== FULL_RACK) {
+      // the front-most standing pin, nudged toward the middle of the rest
+      let best = -1, sum = 0, n = 0;
+      for (let k = 0; k < 10; k++) {
+        if (!(left & (1 << k))) continue;
+        sum += PIN_SPOTS[k][0]; n++;
+        if (best < 0 || PIN_SPOTS[k][1] > PIN_SPOTS[best][1]) best = k;
+      }
+      tx = n ? PIN_SPOTS[best][0] * 0.6 + (sum / n) * 0.4 : 0;
+    }
+    const sx = THREE.MathUtils.clamp(tx * 0.4 + gauss() * 0.08, -0.33, 0.33);
+    const angle = Math.atan2(tx - sx, -HEAD_PIN_Z) + gauss() * (s.skill ?? 0.012);
+    const speed = 7.6 + gauss() * 0.45;
+    this.bowlFrom(s, x0 + sx, speed, angle, 0);
   }
 
   // ---------------------------------------------------------------- frame
@@ -405,128 +505,75 @@ export class Game {
   update(dt: number) {
     dt = Math.min(dt, 1 / 20);
     this.t += dt;
-
     if (this.phase === 'countdown') {
       this.countdown -= dt;
       const n = Math.ceil(this.countdown);
-      if (n !== this.lastBeep && n > 0) { this.lastBeep = n; Sfx.beep(); this.onToast(String(n), true); }
+      if (n !== this.lastBeep && n > 0) {
+        this.lastBeep = n; Sfx.beep(); this.onToast(String(n), true);
+        for (const s of this.seats) if (s.kind !== 'empty') this.world.leds[s.lane.index].say(String(n), 'amber', 0.95);
+      }
       if (this.countdown <= 0) {
         this.phase = 'playing';
+        this.playT = 0;
         Sfx.beep(true);
-        this.onToast('GO!', true);
+        this.onToast('BOWL!', true);
+        for (const s of this.seats) if (s.kind !== 'empty') this.world.leds[s.lane.index].say('BOWL!', 'green', 1.6, true);
       }
     } else if (this.phase === 'playing') {
-      const before = this.timeLeft;
-      this.timeLeft -= dt;
-      if (before > BONUS_TIME && this.timeLeft <= BONUS_TIME) {
-        this.onToast('BONUS · 3 POINTS', true);
-        this.flash('3 POINTS PER BASKET', 2.5);
-        Sfx.fire();
+      this.playT += dt;
+      if (this.seats.every((s) => this.seatDone(s))) this.end();
+      else if (this.me && this.me.sheet.done && !this.toldWaiting && this.me.lane.state === 'off') {
+        this.toldWaiting = true;
+        this.onToast('Waiting for the others');
       }
-      if (this.timeLeft <= 0) { this.timeLeft = 0; this.end(); }
     } else if (this.phase === 'over') {
       this.overT += dt;
-      if (this.overT > 2.2 && this.overT - dt <= 2.2) this.finish();
+      if (this.overT > 2.6 && this.overT - dt <= 2.6) this.finish();
     }
-    if (this.bannerT > 0) { this.bannerT -= dt; if (this.bannerT <= 0) this.banner = ''; }
 
-    // the hoops slide in the bonus stretch: everyone's together
-    const swing = this.phase === 'playing' && this.timeLeft <= BONUS_TIME
-      ? HOOP_SWING * Math.min(1, (BONUS_TIME - this.timeLeft) / 1.2) * Math.sin((BONUS_TIME - this.timeLeft) * 1.55)
-      : 0;
-
-    for (const seat of this.seats) {
-      const cage = seat.cage;
-      cage.hoopX += (swing - cage.hoopX) * Math.min(1, dt * 8);
-      if (seat.kind === 'bot') this.bot(seat, dt);
-      const mine = seat.kind === 'me';
-      setFar(mine ? 1 : 0.16);
-      stepCage(cage, dt, this.events(seat));
-      if (mine) this.watchMisses(cage);
-      spinBalls(cage, dt);
-      cage.update(dt, this.t);
-      cage.drawBoard({
-        score: seat.score,
-        time: this.phase === 'menu' ? ROUND_TIME : this.timeLeft,
-        best: mine ? this.best : 0,
-        banner: this.boardBanner(seat),
-        accent: '#' + cage.accent.toString(16).padStart(6, '0'),
-        name: seat.kind === 'empty' ? 'Open' : seat.name,
-      });
-    }
-    setFar(1);
-  }
-
-  private boardBanner(seat: Seat) {
-    if (this.phase === 'countdown') return `GET READY · ${Math.max(1, Math.ceil(this.countdown))}`;
-    if (this.phase === 'over') return 'GAME OVER';
-    if (seat.kind === 'me') {
-      if (this.banner) return this.banner;
-      if (this.onFire) return 'ON FIRE';
-    }
-    if (this.bonus) return '3 POINTS PER BASKET';
-    return '';
-  }
-
-  /** points count while the clock runs, and for balls already in the air at the buzzer */
-  private scoring() { return this.phase === 'playing' || (this.phase === 'over' && this.overT < 1.6); }
-
-  private events(seat: Seat): PhysEvents {
-    const mine = seat.kind === 'me';
-    return {
-      rim: (s) => { Sfx.rim(s); if (mine && s > 2.5) this.world.bump(0.15); },
-      board: (s) => Sfx.board(s),
-      bounce: (s) => Sfx.bounce(s),
-      score: (_ball, clean) => {
-        Sfx.swish(clean);
-        if (!this.scoring()) return;
-        if (seat.kind === 'bot') { seat.score += this.timeLeft <= BONUS_TIME ? 3 : 2; return; }
-        if (!mine) return; // a remote player's score comes from them
-        this.streak++;
-        let pts = this.timeLeft <= BONUS_TIME ? 3 : 2;
-        if (this.streak > 3) pts += 1;
-        seat.score += pts;
-        Sfx.score(pts);
-        if (this.streak === 3) { Sfx.fire(); this.onToast('ON FIRE!', true); seat.cage.setFire(true); }
-        else this.onToast(clean ? `SWISH! +${pts}` : `+${pts}`);
-        if (this.online) online.sendScore(seat.score);
-      },
-    };
-  }
-
-  /** a ball of yours that came back without going in breaks the streak */
-  private watchMisses(cage: Cage) {
-    for (const b of cage.balls) {
-      const prev = this.prevState.get(b);
-      if (prev === 'flying' && b.state === 'return') {
-        Sfx.roll();
-        if (!b.scored && this.phase === 'playing') {
-          if (this.streak >= 3) this.onToast('Fire out');
-          this.streak = 0;
-          cage.setFire(false);
-        }
+    for (const s of this.seats) {
+      if (s.kind === 'bot' && this.phase === 'playing' && s.lane.canBowl && !s.sheet.done) {
+        s.wait ??= 1.4 + Math.random() * 1.8;
+        s.wait -= dt;
+        if (s.wait <= 0) { s.wait = undefined; this.bot(s); }
       }
-      this.prevState.set(b, b.state);
+      if (s.kind === 'remote' && s.queued && s.lane.canBowl) {
+        const q = s.queued; s.queued = null;
+        this.remoteShot(q);
+      }
+      if (s.kind === 'remote' && s.pending && s.lane.state === 'ready' && !s.queued) this.applyRemote(s);
     }
-  }
 
-  /** a CPU neighbour: shoots when it has a ball, with steadier hands than most */
-  private bot(seat: Seat, dt: number) {
-    if (this.phase === 'countdown' || this.phase === 'over') return;
-    seat.nextShot = (seat.nextShot ?? 1) - dt;
-    if (seat.nextShot > 0) return;
-    const b = seat.cage.takeRackBall();
-    if (!b) { seat.nextShot = 0.2; return; }
-    // Human pace: a person picks up, aims and flicks about every 1.5-2.5 s.
-    // (At 0.6-1.2 s the CPUs out-scored real players two to one.)
-    const pace = seat.pace ?? 1.6;
-    seat.nextShot = (this.phase === 'menu' ? 2.2 : pace) + Math.random() * pace * 0.6;
-    b.pos.set(HOLD.x + (Math.random() - 0.5) * 0.06, HOLD.y + 0.12, HOLD.z - 0.08);
-    const sk = seat.skill ?? 0.05;
-    _from.copy(b.pos);
-    if (!idealLaunch(_from, seat.cage.hoopX, LAUNCH_ANGLE, _v)) return;
-    _v.multiplyScalar(1 + gauss() * sk);
-    _v.applyAxisAngle(THREE.Object3D.DEFAULT_UP, gauss() * sk * 0.45);
-    this.launch(seat.cage, b, _from, _v);
+    this.world.phys.step(dt);
+    for (const l of this.world.lanes) l.update(dt);
+
+    // the camera: down the lane with your ball, watch the pins, back for the next
+    const mine = this.world.myLane;
+    if (mine.state === 'swing' || mine.state === 'rolling') this.world.camMode = 'follow';
+    else if (mine.state === 'settled' || mine.state === 'sweep' || (mine.ballMode !== 'rack' && mine.ballMode !== 'hand' && mine.state !== 'off')) this.world.camMode = 'pins';
+    else this.world.camMode = 'approach';
+
+    // the rumble: your ball loud, the neighbours' quieter
+    let level = 0, gutter = false;
+    for (const l of this.world.lanes) {
+      if (!l.ballOnLane) continue;
+      const d = Math.abs(l.index - this.world.mine);
+      const k = d === 0 ? 1 : d === 1 ? 0.22 : 0.1;
+      const z = l.ballPos.z;
+      level += Math.min(1, l.ballSpeed / 8) * k * (z > HEAD_PIN_Z - 1 ? 1 : 0);
+      if (d === 0 && l.gutter) gutter = true;
+    }
+    Sfx.roll(level, gutter);
+
+    // what the LED screens show between calls
+    for (const s of this.seats) {
+      const led = this.world.leds[s.lane.index];
+      if (s.kind === 'empty') { led.setIdle(`LANE ${s.lane.index + 1}`, 'OPEN', 'blue'); continue; }
+      const name = s.kind === 'me' ? 'YOU' : s.name;
+      if (this.phase === 'menu') { led.setIdle('PINMATES', `LANE ${s.lane.index + 1}`, 'pink'); continue; }
+      const pos = s.sheet.position;
+      led.setIdle(name, s.sheet.done ? `FINAL ${s.sheet.total}` : `FRAME ${pos.frame + 1}  ${s.sheet.total}`, 'amber');
+    }
+
   }
 }

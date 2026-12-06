@@ -1,5 +1,5 @@
 {
-  "name": "hoopmates",
+  "name": "pinmates",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
     "peerjs": "^1.5.4",
     "three": "^0.185.1"
   },

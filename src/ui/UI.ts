@@ -1,9 +1,9 @@
 /**
- * Menus and HUD: title (name, solo, create, join), the room lobby, the live
- * score chips and toasts during a round, and the results.
+ * Menus and HUD: title (solo, create, join), the room lobby, the live score
+ * sheets and toasts during a game, and the results.
  */
 import './ui.css';
-import { ACCENTS, ROUND_TIME } from '../game/consts';
+import { ACCENTS } from '../game/consts';
 import type { Game, Standing } from '../game/Game';
 import { online, avatarUrl } from '../net/Online';
 import { setSfxOn, Sfx } from '../audio/Sfx';
@@ -19,11 +19,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent?:
   return e;
 }
 
-/** the Hoopmates logo (public/logo.svg) */
+/** the Pinmates logo (public/logo.svg) */
 function mark(parent: HTMLElement, small = false) {
   const m = el('img', 'hm-logo' + (small ? ' sm' : ''), parent) as HTMLImageElement;
   m.src = `${import.meta.env.BASE_URL}logo.svg`;
-  m.alt = 'Hoopmates';
+  m.alt = 'Pinmates';
   m.draggable = false;
   return m;
 }
@@ -35,8 +35,8 @@ const css = (n: number) => '#' + n.toString(16).padStart(6, '0');
 
 /**
  * An embedding app's ?group=<id> (any length or characters) as a 4-letter room
- * code. Same hash and letters (no I or O) as Among Mates / Pacmates /
- * Roast Royale, so a Workmates space maps to the same code in all of them.
+ * code. Same hash and letters (no I or O) as Hoopmates / Clawmates /
+ * Among Mates, so a Workmates space maps to the same code in all of them.
  */
 const GROUP_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 function groupRoom(id: string | null): string | null {
@@ -78,7 +78,7 @@ export class UI {
   private againBtn!: HTMLDivElement;
   private exitBtn!: HTMLDivElement;
   private hud!: HTMLDivElement;
-  private chips!: HTMLDivElement;
+  private sheets!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
   private chipKey = '';
   private standings: Standing[] = [];
@@ -97,7 +97,7 @@ export class UI {
     game.onEnd = (s) => { this.standings = s; this.fillResults(); this.show('results'); };
     game.onToast = (t, big) => this.toast(t, big);
 
-    // a /hoopmates/<room> link (404.html turns it into ?room=), or an embedding
+    // a /pinmates/<room> link (404.html turns it into ?room=), or an embedding
     // app's ?group=<id> — how Workmates opens the arcade machine, one room per
     // space — hashed to a 4-letter code like the other Mates games
     const params = new URLSearchParams(location.search);
@@ -124,7 +124,7 @@ export class UI {
    * Each player's choice is remembered on their device and only affects them.
    */
   private buildSoundToggles() {
-    const read = (k: string) => { try { return localStorage.getItem(`hoopmates-${k}`) !== 'off'; } catch { return true; } };
+    const read = (k: string) => { try { return localStorage.getItem(`pinmates-${k}`) !== 'off'; } catch { return true; } };
     const prefs = { music: read('music'), sfx: read('sfx') };
     const box = el('div', 'hm-sound', this.root);
     const ICONS = {
@@ -152,7 +152,7 @@ export class UI {
       b.addEventListener('pointerdown', (e) => e.stopPropagation());
       b.addEventListener('click', (e) => {
         prefs[k] = !prefs[k];
-        try { localStorage.setItem(`hoopmates-${k}`, prefs[k] ? 'on' : 'off'); } catch { /* private mode */ }
+        try { localStorage.setItem(`pinmates-${k}`, prefs[k] ? 'on' : 'off'); } catch { /* private mode */ }
         apply();
         if (e.detail) b.blur();
       });
@@ -165,7 +165,7 @@ export class UI {
     const s = el('div', 'hm-screen', this.root);
     const p = el('div', 'hm-panel', s);
     mark(p);
-    el('div', 'hm-tag', p, 'Arcade hoops with your mates');
+    el('div', 'hm-tag', p, 'Neon ten-pin bowling. Solo or up to 4 players.');
     this.linkBtn = el('div', 'hm-btn primary', p, 'Join room');
     this.linkBtn.style.display = 'none';
     this.linkBtn.onclick = () => void online.enter(this.linkRoom, '');
@@ -190,7 +190,7 @@ export class UI {
       void online.join(this.codeInput.value, '');
     };
     this.status = el('div', 'hm-status', p);
-    el('div', 'hm-hint', p, 'Drag up & release, or click a ball and flick up');
+    el('div', 'hm-hint', p, 'Grab your ball, aim, flick up to bowl');
     this.titleBtns = [solo, create, jb, this.linkBtn];
     return s;
   }
@@ -248,7 +248,7 @@ export class UI {
     this.startBtn.textContent = online.ready ? `Waiting ${nr}/${na}` : 'Start game';
     this.startBtn.classList.toggle('waiting', online.ready);
     this.lobbyNote.textContent = na === 1
-      ? 'Share the code or link to play your mates, or start now on your own.'
+      ? 'Share the code or link to bowl against your mates, or start now on your own.'
       : `${na} players. The game starts when everyone presses Start (${nr}/${na} ready).`;
     this.slots.textContent = '';
     for (let i = 0; i < online.maxPlayers; i++) {
@@ -264,7 +264,7 @@ export class UI {
       } else {
         el('div', 'hm-av empty', slot);
         el('div', 'n', slot, 'Open');
-        el('div', 't', slot, 'Cage free');
+        el('div', 't', slot, 'Lane free');
       }
     }
     if (this.screen === 'results') this.fillResults();
@@ -329,10 +329,9 @@ export class UI {
 
   private buildHud() {
     this.hud = el('div', 'hm-hud', this.root);
-    this.chips = el('div', 'hm-board', this.hud);
+    this.sheets = el('div', 'pm-sheets', this.hud);
     this.toastEl = el('div', 'hm-toast', this.hud);
-    // the how-to line, under the balls (a 3D plaque there got cut off on wide screens)
-    this.tipEl = el('div', 'hm-tip', this.hud, 'Drag and release to throw');
+    this.tipEl = el('div', 'hm-tip', this.hud, 'Drag to aim · flick up to bowl · curve your swipe to hook');
     const quit = el('div', 'hm-btn hm-quit', this.hud, online.inRoom ? 'Leave' : 'Quit');
     quit.onclick = () => {
       if (online.inRoom) { this.leaveRoom(); return; }
@@ -350,25 +349,38 @@ export class UI {
     t.classList.add('show');
   }
 
-  /** the live score chips, rebuilt only when a score or the order changes */
+  /** the live score sheets, rebuilt only when a roll lands or the line-up changes */
   update() {
     if (this.screen !== 'none') return;
-    // the how-to line: through the countdown and the first 10 s of play, then it fades
     const g = this.game;
-    const tip = g.phase === 'countdown' || (g.phase === 'playing' && g.timeLeft > ROUND_TIME - TIP_SECONDS);
+    // the how-to line: through the countdown and the first 10 s of play, then it fades
+    const tip = g.phase === 'countdown' || (g.phase === 'playing' && g.playT < TIP_SECONDS);
     this.tipEl.classList.toggle('on', tip);
-    const seats = this.game.seats.filter((s) => s.kind !== 'empty');
-    const key = seats.map((s) => s.id + ':' + s.score).join('|');
+    const seats = g.seats.filter((s) => s.kind !== 'empty');
+    const key = seats.map((s) => s.id + ':' + s.sheet.rolls.join(',') + ':' + s.sheet.position.frame).join('|');
     if (key === this.chipKey) return;
     this.chipKey = key;
-    this.chips.textContent = '';
+    this.sheets.textContent = '';
+    this.sheets.classList.toggle('many', seats.length > 2);
     for (const s of seats) {
-      const c = el('div', 'hm-chip' + (s.kind === 'me' ? ' me' : ''), this.chips);
-      c.style.setProperty('--c', css(s.cage.accent));
-      const img = el('img', '', c) as HTMLImageElement;
+      const row = el('div', 'pm-row' + (s.kind === 'me' ? ' me' : ''), this.sheets);
+      row.style.setProperty('--c', css(ACCENTS[s.lane.index]));
+      const who = el('div', 'pm-who', row);
+      const img = el('img', '', who) as HTMLImageElement;
       img.src = avatarUrl(s.name); img.alt = '';
-      el('span', '', c, s.name);
-      el('span', 's', c, String(s.score));
+      el('span', '', who, s.kind === 'me' ? 'You' : s.name);
+      const now = s.sheet.position.frame;
+      s.sheet.frames().forEach((f, k) => {
+        const cell = el('div', 'pm-f' + (k === 9 ? ' tenth' : '') + (k === now ? ' now' : ''), row);
+        const mk = el('div', 'mk', cell);
+        const n = k === 9 ? 3 : 2;
+        for (let b = 0; b < n; b++) {
+          const m = f.marks[b] ?? '';
+          el('span', m === 'X' || m === '/' ? 'hit' : '', mk, m);
+        }
+        el('div', 'tot', cell, f.total != null ? String(f.total) : '');
+      });
+      el('div', 'pm-total', row, String(s.sheet.total));
     }
   }
 }

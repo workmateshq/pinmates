@@ -1,0 +1,502 @@
+/**
+ * One lane's moving parts: its ten pins, its ball, and its pinsetter.
+ *
+ * The ball sits on the ball return until someone picks it up; it's bowled by
+ * giving it a start point, velocity and spin, then Rapier rolls it down the
+ * lane. Once the pins stop moving the lane reports which are still standing,
+ * and the pinsetter does what the score sheet says: lift the standing pins,
+ * sweep the deadwood into the pit and set them back, or set a fresh rack.
+ * Meanwhile the ball comes back up the return.
+ */
+import * as THREE from 'three';
+import { RAPIER, type Phys } from './Phys';
+import {
+  BALL_MASS, BALL_R, BALL_RG, DECK_END_Z, FULL_RACK, GUTTER_W, HEAD_PIN_Z, LANE_W, OIL_END_Z,
+  PIN_CG, PIN_H, PIN_I_ACROSS, PIN_I_AXIS, PIN_MASS, PIN_SPOTS, PIT_FLOOR_Y,
+} from './consts';
+import { pinHulls } from './models';
+
+export type LaneState = 'ready' | 'held' | 'swing' | 'rolling' | 'settled' | 'sweep' | 'off';
+type BallMode = 'rack' | 'hand' | 'swing' | 'lane' | 'gone' | 'return';
+
+export interface LaneShared {
+  pinGeo: THREE.BufferGeometry;
+  pinMat: THREE.Material;
+  ballGeo: THREE.BufferGeometry;
+  blob: THREE.Texture;
+  barMat: THREE.Material;
+  tableMat: THREE.Material;
+}
+
+interface Pin {
+  body: RAPIER.RigidBody;
+  mesh: THREE.Mesh;
+  blob: THREE.Mesh;
+  /** on the deck, in play (false once swept away) */
+  live: boolean;
+  /** lifted by the table during a sweep */
+  kept: boolean;
+}
+
+const _q = new THREE.Quaternion();
+const _v = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const UPRIGHT = { x: 0, y: 0, z: 0, w: 1 };
+/** a pin still counts as standing if it leans less than this */
+const STAND_COS = Math.cos(THREE.MathUtils.degToRad(11));
+
+const BAR_UP = 1.02;
+const BAR_Z0 = HEAD_PIN_Z + 0.34;
+const BAR_Z1 = DECK_END_Z - 0.28;
+const LIFT = 0.24;
+const SWEEP_TIME = 2.75;
+/** seconds from the ball dropping into the pit to it rolling back onto the rack */
+const RETURN_DELAY = 2.6;
+const RETURN_ROLL = 0.85;
+
+const ease = (t: number) => t * t * (3 - 2 * t);
+const seg = (t: number, a: number, b: number) => ease(THREE.MathUtils.clamp((t - a) / (b - a), 0, 1));
+
+export class Lane {
+  state: LaneState = 'ready';
+  readonly group = new THREE.Group();
+  readonly pins: Pin[] = [];
+  readonly ball: RAPIER.RigidBody;
+  private ballCol: RAPIER.Collider;
+  readonly ballMesh: THREE.Mesh;
+  private ballBlob: THREE.Mesh;
+  ballMode: BallMode = 'rack';
+  /** where the ball sits on the return, and where it comes up out of the hood */
+  readonly rackPos: THREE.Vector3;
+  private hoodPos: THREE.Vector3;
+  /** the held ball's target (set by the game) */
+  readonly hand = new THREE.Vector3();
+  private tw = { from: new THREE.Vector3(), to: new THREE.Vector3(), t: 0, dur: 1, arc: 0 };
+  private launch: { p: THREE.Vector3; v: THREE.Vector3; w: THREE.Vector3 } | null = null;
+  private bar: RAPIER.RigidBody;
+  private barMesh: THREE.Mesh;
+  private table: THREE.Mesh;
+  /** pins standing before the ball now in play */
+  standingBefore = FULL_RACK;
+  private rollT = 0;
+  private pastT = -1;
+  private stallT = 0;
+  private pitT = -1;
+  private goneT = -1;
+  private sweepT = -1;
+  private sweepFull = true;
+  private sweepKeep = 0;
+  private sweepThen: LaneState = 'ready';
+  private ballSpin = 0;
+  /** the ball's lowest point this roll, to tell a gutter ball */
+  gutter = false;
+
+  onSettled: (mask: number) => void = () => {};
+  onBallBack: () => void = () => {};
+  onSweep: () => void = () => {};
+
+  constructor(readonly index: number, readonly x0: number, readonly accent: number, private phys: Phys, sh: LaneShared, ballMat: THREE.Material, rackPos: THREE.Vector3, hoodPos: THREE.Vector3) {
+    this.rackPos = rackPos.clone();
+    this.hoodPos = hoodPos.clone();
+    const w = phys.world;
+
+    // --- pins
+    const hulls = pinHulls();
+    PIN_SPOTS.forEach(([sx, sz], k) => {
+      const body = w.createRigidBody(
+        RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(x0 + sx, 0.0005, sz)
+          .setAdditionalMassProperties(PIN_MASS, { x: 0, y: PIN_CG, z: 0 }, { x: PIN_I_ACROSS, y: PIN_I_AXIS, z: PIN_I_ACROSS }, UPRIGHT)
+          .setLinearDamping(0.06)
+          .setAngularDamping(0.32)
+          .setCanSleep(true),
+      );
+      for (const h of hulls) {
+        const d = RAPIER.ColliderDesc.convexHull(h)!;
+        const c = w.createCollider(d.setDensity(0).setFriction(0.32).setRestitution(0.62)
+          .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(25), body);
+        phys.tags.set(c.handle, { lane: index, kind: 'pin', index: k });
+      }
+      const mesh = new THREE.Mesh(sh.pinGeo, sh.pinMat);
+      mesh.castShadow = true;
+      this.group.add(mesh);
+      const blob = this.makeBlob(sh.blob, 0.16);
+      this.pins.push({ body, mesh, blob, live: true, kept: false });
+    });
+
+    // --- ball
+    const I = BALL_MASS * BALL_RG * BALL_RG;
+    this.ball = w.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(rackPos.x, rackPos.y, rackPos.z)
+        .setAdditionalMassProperties(BALL_MASS, { x: 0, y: 0, z: 0 }, { x: I, y: I, z: I }, UPRIGHT)
+        .setLinearDamping(0.012)
+        .setAngularDamping(0.015)
+        .setCcdEnabled(true)
+        .setEnabled(false),
+    );
+    this.ballCol = w.createCollider(
+      RAPIER.ColliderDesc.ball(BALL_R).setDensity(0).setFriction(0.04).setRestitution(0.55)
+        .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+        .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(60),
+      this.ball,
+    );
+    phys.tags.set(this.ballCol.handle, { lane: index, kind: 'ball', index: 0 });
+    this.ballMesh = new THREE.Mesh(sh.ballGeo, ballMat);
+    this.ballMesh.castShadow = true;
+    this.ballMesh.position.copy(rackPos);
+    this.group.add(this.ballMesh);
+    this.ballBlob = this.makeBlob(sh.blob, 0.3);
+
+    // the oil: a skid through the first 40 ft, grip on the dry back end
+    phys.before.push(() => {
+      if (this.ballMode !== 'lane') return;
+      const z = this.ball.translation().z;
+      const k = THREE.MathUtils.clamp((OIL_END_Z + 1.5 - z) / 3, 0, 1);
+      this.ballCol.setFriction(0.035 + k * 0.17);
+    });
+
+    // --- the pinsetter's sweep bar (kinematic, so it really pushes the deadwood) and table
+    const bw = LANE_W / 2 + GUTTER_W - 0.01;
+    this.bar = w.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x0, BAR_UP, BAR_Z0));
+    w.createCollider(RAPIER.ColliderDesc.cuboid(bw, 0.11, 0.025).setFriction(0.2), this.bar);
+    this.barMesh = new THREE.Mesh(new THREE.BoxGeometry(bw * 2, 0.22, 0.05), sh.barMat);
+    this.barMesh.position.set(x0, BAR_UP, BAR_Z0);
+    this.group.add(this.barMesh);
+    this.table = new THREE.Mesh(new THREE.BoxGeometry(LANE_W * 0.9, 0.05, 1.05), sh.tableMat);
+    this.table.position.set(x0, BAR_UP + 0.1, HEAD_PIN_Z - 0.42);
+    this.group.add(this.table);
+
+    this.rack(true);
+    this.syncMeshes();
+  }
+
+  private makeBlob(tex: THREE.Texture, size: number) {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(size, size),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.8 }),
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.renderOrder = 3;
+    this.group.add(m);
+    return m;
+  }
+
+  /** every pin back on its spot, upright and still (or just the `keep` ones) */
+  private rack(full: boolean, keep = FULL_RACK) {
+    this.pins.forEach((p, k) => {
+      const on = full || !!(keep & (1 << k));
+      const [sx, sz] = PIN_SPOTS[k];
+      p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+      p.body.setTranslation({ x: this.x0 + sx, y: 0.0005, z: sz }, true);
+      p.body.setRotation(UPRIGHT, true);
+      p.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      p.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      p.body.setEnabled(on);
+      p.live = on;
+      p.kept = false;
+      p.mesh.visible = on;
+      p.blob.visible = on;
+      if (on) p.body.sleep();
+    });
+    this.standingBefore = full ? FULL_RACK : keep;
+  }
+
+  /** a fresh game: full rack, ball back on the return */
+  reset() {
+    this.rack(true);
+    this.sweepT = -1;
+    this.parkBar();
+    this.ball.setEnabled(false);
+    this.ballMode = 'rack';
+    this.ballMesh.position.copy(this.rackPos);
+    this.state = 'ready';
+    this.launch = null;
+  }
+
+  private parkBar() {
+    this.bar.setTranslation({ x: this.x0, y: BAR_UP, z: BAR_Z0 }, true);
+    this.bar.setNextKinematicTranslation({ x: this.x0, y: BAR_UP, z: BAR_Z0 });
+    this.table.position.y = BAR_UP + 0.1;
+  }
+
+  /** which pins are standing now, as a bitmask (bit k = pin k+1) */
+  standingMask() {
+    let m = 0;
+    this.pins.forEach((p, k) => {
+      if (!p.live) return;
+      const t = p.body.translation();
+      if (t.y < -0.03 || t.z < DECK_END_Z || Math.abs(t.x - this.x0) > LANE_W / 2 + 0.01) return;
+      const r = p.body.rotation();
+      _up.set(0, 1, 0).applyQuaternion(_q.set(r.x, r.y, r.z, r.w));
+      if (_up.y > STAND_COS && t.y < 0.04) m |= 1 << k;
+    });
+    return m;
+  }
+
+  // ---------------------------------------------------------------- the ball
+
+  get canBowl() { return this.state === 'ready' && this.ballMode === 'rack'; }
+
+  /** pick the ball up off the return (it flies to the hand target) */
+  take() {
+    if (!this.canBowl) return false;
+    this.state = 'held';
+    this.ballMode = 'hand';
+    this.tw.t = 0;
+    return true;
+  }
+
+  /** put the held ball back on the return */
+  putBack() {
+    if (this.state !== 'held') return;
+    this.state = 'ready';
+    this.ballMode = 'return';
+    this.tw.from.copy(this.ballMesh.position);
+    this.tw.to.copy(this.rackPos);
+    this.tw.t = 0; this.tw.dur = 0.35; this.tw.arc = 0.08;
+  }
+
+  /**
+   * Bowl: the ball swings from wherever it is (hand or rack) to `p` on the
+   * lane, then leaves with velocity `v` and spin `w`.
+   */
+  bowl(p: THREE.Vector3, v: THREE.Vector3, w: THREE.Vector3) {
+    if (this.state !== 'held' && !this.canBowl) return false;
+    const fromRack = this.ballMode === 'rack';
+    this.state = 'swing';
+    this.ballMode = 'swing';
+    this.launch = { p: p.clone(), v: v.clone(), w: w.clone() };
+    this.tw.from.copy(this.ballMesh.position);
+    this.tw.to.copy(p);
+    this.tw.t = 0;
+    this.tw.dur = fromRack ? 0.7 : 0.26;
+    this.tw.arc = fromRack ? 0.35 : 0.05;
+    this.gutter = false;
+    return true;
+  }
+
+  private release() {
+    const L = this.launch!;
+    this.ball.setEnabled(true);
+    this.ball.setTranslation(L.p, true);
+    this.ball.setRotation(UPRIGHT, true);
+    this.ball.setLinvel(L.v, true);
+    this.ball.setAngvel(L.w, true);
+    this.ballMode = 'lane';
+    this.state = 'rolling';
+    this.rollT = 0; this.pastT = -1; this.stallT = 0; this.pitT = -1; this.goneT = -1;
+  }
+
+  /** the ball's position (on the lane, in the hand, wherever it's drawn) */
+  get ballPos() { return this.ballMesh.position; }
+  get ballSpeed() {
+    if (this.ballMode !== 'lane') return 0;
+    const v = this.ball.linvel();
+    return Math.hypot(v.x, v.z);
+  }
+  get ballOnLane() { return this.ballMode === 'lane'; }
+
+  // ---------------------------------------------------------------- the pinsetter
+
+  /**
+   * After a ball: `full` sets a fresh rack; otherwise the pins in `keep` are
+   * lifted, the rest swept away, and the kept ones set back on their spots.
+   * `then`: the lane's state afterwards ('off' once the game is over).
+   */
+  sweep(full: boolean, keep: number, then: LaneState = 'ready') {
+    this.state = 'sweep';
+    this.sweepT = 0;
+    this.sweepFull = full;
+    this.sweepKeep = full ? 0 : keep;
+    this.sweepThen = then;
+    this.pins.forEach((p, k) => {
+      p.kept = !full && !!(keep & (1 << k)) && p.live;
+      if (p.kept) p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+    });
+    // a stalled ball on the lane: the pinsetter's not going to reach it, it just goes back
+    if (this.ballMode === 'lane') this.dropBall();
+    this.onSweep();
+  }
+
+  private dropBall() {
+    this.ball.setEnabled(false);
+    this.ballMode = 'gone';
+    this.goneT = 0;
+  }
+
+  private stepSweep(dt: number) {
+    const before = this.sweepT;
+    this.sweepT += dt;
+    const t = this.sweepT;
+    // the table comes down over the standing pins, and lifts them clear
+    const keep = !this.sweepFull;
+    const tableDown = PIN_H + 0.03;
+    let ty = BAR_UP + 0.1;
+    if (keep) {
+      ty = THREE.MathUtils.lerp(BAR_UP + 0.1, tableDown, seg(t, 0, 0.45));
+      ty += LIFT * seg(t, 0.5, 0.8);
+      ty -= LIFT * seg(t, 1.75, 2.2);
+      ty = THREE.MathUtils.lerp(ty, BAR_UP + 0.1, seg(t, 2.25, 2.7));
+    } else {
+      ty = THREE.MathUtils.lerp(BAR_UP + 0.1, tableDown + LIFT, seg(t, 1.45, 1.75));
+      ty -= LIFT * seg(t, 1.8, 2.25);
+      ty = THREE.MathUtils.lerp(ty, BAR_UP + 0.1, seg(t, 2.3, 2.7));
+    }
+    this.table.position.y = ty;
+    const pinBase = ty - tableDown;
+
+    // the bar: down in front of the deck, sweep back into the pit, up and home
+    const by = THREE.MathUtils.lerp(BAR_UP, 0.105, seg(t, 0.25, 0.6)) + (BAR_UP - 0.105) * seg(t, 1.4, 1.65);
+    const bz = THREE.MathUtils.lerp(BAR_Z0, BAR_Z1, seg(t, 0.75, 1.4)) - (BAR_Z1 - BAR_Z0) * seg(t, 1.65, 2.0);
+    this.bar.setNextKinematicTranslation({ x: this.x0, y: by, z: bz });
+
+    this.pins.forEach((p, k) => {
+      if (p.kept) {
+        // carried by the table: up from where it stood, back down on its spot
+        const [sx, sz] = PIN_SPOTS[k];
+        const cur = p.body.translation();
+        const nx = t < 1.75 ? cur.x : this.x0 + sx, nz = t < 1.75 ? cur.z : sz;
+        p.body.setNextKinematicTranslation({ x: nx, y: Math.max(0.0005, pinBase), z: nz });
+        p.body.setNextKinematicRotation(UPRIGHT);
+      }
+    });
+
+    // the deadwood is in the pit now: gone
+    if (before < 1.6 && t >= 1.6) {
+      for (const p of this.pins) if (!p.kept && p.live) { p.live = false; p.body.setEnabled(false); p.mesh.visible = false; p.blob.visible = false; }
+      if (this.sweepFull) {
+        // a fresh rack, held up in the table
+        this.pins.forEach((p, k) => {
+          const [sx, sz] = PIN_SPOTS[k];
+          p.body.setEnabled(true);
+          p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+          p.body.setTranslation({ x: this.x0 + sx, y: pinBase, z: sz }, true);
+          p.body.setRotation(UPRIGHT, true);
+          p.kept = true; p.live = true; p.mesh.visible = true; p.blob.visible = true;
+        });
+      }
+    }
+    if (t >= 2.25 && before < 2.25) {
+      // set down: upright, still, back to being ordinary pins
+      this.rack(false, this.sweepFull ? FULL_RACK : this.sweepKeep);
+    }
+    if (t >= SWEEP_TIME) {
+      this.sweepT = -1;
+      this.parkBar();
+      this.state = this.sweepThen;
+    }
+  }
+
+  // ---------------------------------------------------------------- frame
+
+  update(dt: number) {
+    // tweens: the hand, the swing, the ball return
+    const tw = this.tw;
+    if (this.ballMode === 'hand') {
+      tw.t = Math.min(1, tw.t + dt / 0.22);
+      if (tw.t < 1) this.ballMesh.position.lerp(this.hand, ease(tw.t));
+      else this.ballMesh.position.lerp(this.hand, 1 - Math.exp(-dt * 30));
+      this.ballMesh.rotation.x -= dt * 0.6;
+    } else if (this.ballMode === 'swing' || this.ballMode === 'return') {
+      tw.t = Math.min(1, tw.t + dt / tw.dur);
+      const k = this.ballMode === 'swing' ? tw.t * tw.t : ease(tw.t);
+      this.ballMesh.position.lerpVectors(tw.from, tw.to, k);
+      this.ballMesh.position.y += Math.sin(Math.PI * tw.t) * tw.arc;
+      this.ballMesh.rotation.x -= dt * (this.ballMode === 'return' ? 14 : 4);
+      if (tw.t >= 1) {
+        if (this.ballMode === 'swing') this.release();
+        else {
+          this.ballMode = 'rack';
+          this.ballMesh.position.copy(this.rackPos);
+          this.onBallBack();
+        }
+      }
+    }
+
+    if (this.state === 'rolling') this.watchRoll(dt);
+    if (this.sweepT >= 0) this.stepSweep(dt);
+
+    // the ball comes back up the return
+    if (this.ballMode === 'gone') {
+      this.goneT += dt;
+      if (this.goneT >= RETURN_DELAY && this.state !== 'rolling') {
+        this.ballMode = 'return';
+        tw.from.copy(this.hoodPos);
+        tw.to.copy(this.rackPos);
+        tw.t = 0; tw.dur = RETURN_ROLL; tw.arc = 0;
+      }
+    }
+    if (this.state === 'ready' && this.ballMode !== 'rack' && this.ballMode !== 'return') {
+      // shouldn't happen, but never leave a lane without its ball
+      if (this.ballMode === 'gone' && this.goneT < RETURN_DELAY) { /* on its way */ }
+    }
+    this.syncMeshes();
+  }
+
+  private watchRoll(dt: number) {
+    this.rollT += dt;
+    const p = this.ball.translation();
+    const v = this.ball.linvel();
+    const sp = Math.hypot(v.x, v.y, v.z);
+    if (p.y < -0.02 && p.z > DECK_END_Z && Math.abs(p.x - this.x0) > LANE_W / 2) this.gutter = true;
+    if (this.pastT < 0) {
+      if (p.z < HEAD_PIN_Z + 0.25 || p.y < PIT_FLOOR_Y + 0.2) this.pastT = 0;
+      // a ball that dies on the lane
+      if (sp < 0.12) { this.stallT += dt; if (this.stallT > 0.8) this.pastT = 0; } else this.stallT = 0;
+      if (this.rollT > 14) this.pastT = 0;
+    } else {
+      this.pastT += dt;
+    }
+    // in the pit: it drops out of sight and heads for the return
+    if (this.ballMode === 'lane' && p.z < DECK_END_Z - 0.05 && p.y < -0.04) {
+      if (this.pitT < 0) this.pitT = 0;
+      this.pitT += dt;
+      if (this.pitT > 0.35) this.dropBall();
+    }
+    if (this.pastT >= 0) {
+      const still = this.pins.every((pin) => {
+        if (!pin.live || pin.body.isSleeping()) return true;
+        const lv = pin.body.linvel(), av = pin.body.angvel();
+        return Math.hypot(lv.x, lv.y, lv.z) < 0.06 && Math.hypot(av.x, av.y, av.z) < 0.35;
+      });
+      if ((this.pastT > 1.5 && still) || this.pastT > 4.6) {
+        this.state = 'settled';
+        this.onSettled(this.standingMask());
+      }
+    }
+  }
+
+  private syncMeshes() {
+    for (const p of this.pins) {
+      if (!p.mesh.visible) continue;
+      const t = p.body.translation(), r = p.body.rotation();
+      p.mesh.position.set(t.x - this.group.position.x, t.y, t.z);
+      p.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+      // the contact shadow: under the pin's middle, fading as it lifts or falls
+      _v.set(0, PIN_CG, 0).applyQuaternion(p.mesh.quaternion).add(p.mesh.position);
+      p.blob.position.set(_v.x, 0.0025, _v.z);
+      const lift = Math.max(0, t.y);
+      const flat = Math.abs(_up.set(0, 1, 0).applyQuaternion(p.mesh.quaternion).y);
+      p.blob.visible = t.y > -0.05 && t.z > DECK_END_Z;
+      (p.blob.material as THREE.MeshBasicMaterial).opacity = 0.75 * Math.max(0, 1 - lift * 4);
+      p.blob.scale.set(1 + (1 - flat) * 0.6, 1 + (1 - flat) * 1.6, 1);
+      p.blob.rotation.z = -Math.atan2(_v.x - t.x, _v.z - t.z);
+    }
+    if (this.ballMode === 'lane') {
+      const t = this.ball.translation(), r = this.ball.rotation();
+      this.ballMesh.position.set(t.x, t.y, t.z);
+      this.ballMesh.quaternion.set(r.x, r.y, r.z, r.w);
+    }
+    this.ballMesh.visible = this.ballMode !== 'gone';
+    const bp = this.ballMesh.position;
+    const onLane = this.ballMode === 'lane' && bp.y < 0.5 && bp.y > -0.05 && bp.z > DECK_END_Z;
+    this.ballBlob.visible = onLane;
+    if (onLane) {
+      this.ballBlob.position.set(bp.x, 0.0025, bp.z);
+      (this.ballBlob.material as THREE.MeshBasicMaterial).opacity = 0.85 * Math.max(0, 1 - (bp.y - BALL_R) * 6);
+    }
+    this.barMesh.position.copy(this.bar.translation() as THREE.Vector3Like);
+    void this.ballSpin;
+  }
+}

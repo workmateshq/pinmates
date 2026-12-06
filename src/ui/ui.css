@@ -185,3 +185,66 @@ html, body {
   opacity: 0; transition: opacity 0.8s;
 }
 .hm-tip.on { opacity: 1; }
+
+/* --- Pinmates: neon restyle ------------------------------------------------- */
+html, body { background: #04030a; }
+.hm-screen { background: radial-gradient(ellipse at 50% 40%, rgba(40, 10, 52, 0.5), rgba(3, 2, 10, 0.86)); }
+.hm-panel {
+  background: linear-gradient(180deg, rgba(34, 18, 60, 0.82), rgba(10, 8, 24, 0.9));
+  border-color: rgba(255, 90, 190, 0.32);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6), 0 0 40px rgba(255, 63, 164, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.hm-logo { filter: drop-shadow(0 0 22px rgba(255, 63, 164, 0.4)); }
+.hm-tag { color: #d6c8f2; }
+.hm-hint { color: #9fe8c0; }
+.hm-btn { background: rgba(90, 50, 160, 0.42); border-color: rgba(190, 150, 255, 0.35); }
+.hm-btn:hover { background: rgba(120, 70, 200, 0.55); }
+.hm-btn.primary {
+  background: linear-gradient(180deg, #ff5cb4, #e0207f); border-color: #ffa3d6;
+  box-shadow: 0 6px 22px rgba(255, 63, 164, 0.45);
+}
+.hm-btn.primary:hover { background: linear-gradient(180deg, #ff74c0, #f02a8c); }
+.hm-btn.waiting { background: rgba(90, 50, 140, 0.5); border-color: rgba(190, 150, 255, 0.3); }
+.hm-join { border-color: rgba(190, 150, 255, 0.35); }
+.hm-join .hm-btn { border-left-color: rgba(190, 150, 255, 0.35); }
+.hm-input { border-color: rgba(190, 150, 255, 0.35); background: rgba(10, 6, 24, 0.7); }
+.hm-input:focus { border-color: #ff7cc4; box-shadow: 0 0 0 3px rgba(255, 63, 164, 0.25); }
+.hm-head .code { color: #39ff88; text-shadow: 0 0 12px rgba(57, 255, 136, 0.5); }
+.hm-slot.you { background: rgba(120, 40, 120, 0.35); }
+.hm-title { color: #39ff88; text-shadow: 0 0 18px rgba(57, 255, 136, 0.45); }
+.hm-res.me { background: rgba(160, 40, 120, 0.4); border-color: rgba(255, 140, 210, 0.5); }
+.hm-res .s { color: #39ff88; }
+.hm-toast { text-shadow: 0 0 24px rgba(255, 63, 164, 0.85), 0 4px 0 rgba(30, 6, 30, 0.6); }
+.hm-toast.big { color: #ffffff; text-shadow: 0 0 30px #ff3fa4, 0 0 60px rgba(63, 182, 255, 0.7), 0 6px 0 rgba(40, 0, 40, 0.5); }
+.hm-sound-btn {
+  background: linear-gradient(180deg, rgba(110, 50, 170, 0.85), rgba(30, 12, 60, 0.92));
+  border-color: rgba(200, 150, 255, 0.45); color: #f0e0ff;
+}
+
+/* the live score sheets, top centre */
+.pm-sheets {
+  position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: 4px; max-width: calc(100vw - 230px);
+}
+.pm-row {
+  display: grid; grid-template-columns: minmax(84px, 120px) repeat(9, 30px) 40px 44px; align-items: stretch;
+  background: rgba(6, 4, 16, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 7px; overflow: hidden;
+  font-size: 12px; font-weight: 800;
+}
+.pm-row.me { border-color: var(--c); box-shadow: 0 0 14px color-mix(in srgb, var(--c) 45%, transparent); }
+.pm-who { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-left: 3px solid var(--c); min-width: 0; }
+.pm-who img { width: 20px; height: 20px; border-radius: 50%; background: var(--c); flex: none; }
+.pm-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-f { border-left: 1px solid rgba(255, 255, 255, 0.1); display: flex; flex-direction: column; }
+.pm-f.now { background: color-mix(in srgb, var(--c) 18%, transparent); }
+.pm-f .mk { display: flex; justify-content: flex-end; height: 14px; }
+.pm-f .mk span { width: 14px; text-align: center; font-size: 10px; line-height: 14px; border-left: 1px solid rgba(255, 255, 255, 0.08); border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+.pm-f .mk span.hit { color: var(--c); text-shadow: 0 0 6px var(--c); }
+.pm-f .tot { text-align: center; font-size: 12px; line-height: 16px; font-family: ui-monospace, Menlo, monospace; }
+.pm-total { display: flex; align-items: center; justify-content: center; font: 900 16px ui-monospace, Menlo, monospace; color: var(--c); border-left: 1px solid rgba(255, 255, 255, 0.14); }
+@media (max-width: 760px) {
+  .pm-sheets { max-width: calc(100vw - 16px); top: 52px; }
+  .pm-row { grid-template-columns: 60px repeat(9, minmax(0, 1fr)) minmax(0, 1.3fr) 34px; font-size: 10px; }
+  .pm-who img { display: none; }
+  .pm-f .mk span { width: 50%; }
+}

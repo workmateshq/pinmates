@@ -1,4 +1,4 @@
-# Build with Vite and publish dist/ to GitHub Pages (workmateshq.github.io/hoopmates).
+# Build with Vite and publish dist/ to GitHub Pages (workmateshq.github.io/pinmates).
 name: Deploy to GitHub Pages
 
 on:

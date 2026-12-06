@@ -1,9 +1,9 @@
 /**
- * Peer-to-peer networking for Hoopmates. No game server: ported from Roast
+ * Peer-to-peer networking for Pinmates. No game server: ported from Roast
  * Royale's js/net/net.js.
  *
  * - The host's browser runs the `GameRoom` and registers the PeerJS id
- *   `hoopmates-v1-<CODE>`, so the 4-letter room code is all mates need.
+ *   `pinmates-v1-<CODE>`, so the 4-letter room code is all mates need.
  * - Guests open a WebRTC data channel to the host. They send their shots and scores and
  *   the host relays them to everyone else.
  *
@@ -13,7 +13,7 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { GameRoom, generateRoomCode, type LobbyPayload, type Msg } from './Room';
 
-const PEER_PREFIX = 'hoopmates-v1-';
+const PEER_PREFIX = 'pinmates-v1-';
 const CONNECT_TIMEOUT_MS = 12000;
 /** once the matchmaking server has answered, how long to wait for the room's host */
 const HOST_TIMEOUT_MS = 8000;
@@ -170,7 +170,7 @@ export class Net {
   }
 
   /**
-   * A link room (/hoopmates/mate, ?room=mate): join it if someone is hosting
+   * A link room (/pinmates/mate, ?room=mate): join it if someone is hosting
    * it, otherwise become its host. Two people arriving at once both find it
    * empty; one wins the name and the other joins them on the next pass.
    */

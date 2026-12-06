@@ -1,257 +1,270 @@
 /**
- * Everything here is drawn in code on canvases: no image assets.
+ * Canvas-drawn textures: the maple lane with its arrows and dots, the
+ * approach, the house balls, the pins' neck stripes, and the glow-in-the-dark
+ * carpet bowling centres love.
  */
 import * as THREE from 'three';
+import { DECK_END_Z, FT, HEAD_PIN_Z, LANE_W, PIN_SPOTS } from './consts';
 
 function canvas(w: number, h: number) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
-  return { c, g: c.getContext('2d')! };
+  return [c, c.getContext('2d')!] as const;
 }
 
 function tex(c: HTMLCanvasElement, srgb = true) {
   const t = new THREE.CanvasTexture(c);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 16;
+  t.needsUpdate = true;
   return t;
 }
 
-/** cheap value noise, for pebble grain and grime */
-function rnd(seed: number) {
+/** a small seeded random, so every lane gets the same boards each load */
+function rng(seed: number) {
   let s = seed >>> 0;
   return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
 }
 
+const BOARDS = 39;
+
+/** maple boards along a strip `lenM` metres long, drawn at `ppm` px per metre */
+function boards(ctx: CanvasRenderingContext2D, w: number, h: number, seed: number) {
+  const r = rng(seed);
+  const bw = w / BOARDS;
+  for (let b = 0; b < BOARDS; b++) {
+    const tone = r();
+    const L = 56 + tone * 9, S = 48 + r() * 10;
+    ctx.fillStyle = `hsl(${32 + r() * 5}, ${S}%, ${L}%)`;
+    ctx.fillRect(b * bw, 0, bw + 1, h);
+    // grain: long faint streaks
+    for (let g = 0; g < 7; g++) {
+      ctx.strokeStyle = `rgba(${90 + r() * 40}, ${50 + r() * 20}, 20, ${0.05 + r() * 0.08})`;
+      ctx.lineWidth = 0.6 + r() * 1.2;
+      const x0 = b * bw + r() * bw;
+      ctx.beginPath();
+      ctx.moveTo(x0, 0);
+      for (let y = 0; y <= h; y += h / 12) ctx.lineTo(x0 + Math.sin(y * 0.002 + g) * bw * 0.25, y);
+      ctx.stroke();
+    }
+    // the seams between boards
+    ctx.fillStyle = 'rgba(70, 38, 12, 0.35)';
+    ctx.fillRect(b * bw, 0, 1, h);
+  }
+  // butt joints: short boards end at random points along the lane
+  for (let b = 0; b < BOARDS; b++) {
+    for (let k = 0; k < 3; k++) {
+      const y = r() * h;
+      ctx.fillStyle = 'rgba(70, 38, 12, 0.3)';
+      ctx.fillRect(b * bw, y, bw, 1.2);
+    }
+  }
+}
+
+/** the lane: foul line (bottom of the canvas) to the end of the pin deck (top) */
+export function laneTexture(): THREE.CanvasTexture {
+  const W = 512, H = 4096;
+  const [c, ctx] = canvas(W, H);
+  boards(ctx, W, H, 7);
+  const len = -DECK_END_Z;
+  const yOf = (z: number) => H * (z - DECK_END_Z) / (0 - DECK_END_Z);
+  const xOf = (board: number) => W - (board - 0.5) * (W / BOARDS); // board 1 on the right
+  const pxPerM = H / len;
+  // foul line
+  ctx.fillStyle = '#121016';
+  ctx.fillRect(0, yOf(0) - 0.012 * pxPerM, W, 0.012 * pxPerM + 2);
+  // the dots at 7 ft
+  ctx.fillStyle = '#1b1320';
+  for (const b of [3, 5, 8, 11, 14, 26, 29, 32, 35, 37]) {
+    ctx.beginPath();
+    ctx.ellipse(xOf(b), yOf(-7 * FT), 4, 4 * 0.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // the arrows: a V of seven, the middle one furthest down
+  for (const b of [5, 10, 15, 20, 25, 30, 35]) {
+    const ft = 16 - (Math.abs(b - 20) / 15) * 3.5;
+    const y = yOf(-ft * FT);
+    const x = xOf(b);
+    const hgt = 0.33 * pxPerM, wd = (W / BOARDS) * 0.95;
+    ctx.fillStyle = '#17101c';
+    ctx.beginPath();
+    ctx.moveTo(x, y - hgt);
+    ctx.lineTo(x + wd / 2, y);
+    ctx.lineTo(x - wd / 2, y);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // the pin deck: a slightly paler, harder surface, with the ten spots
+  const deckStart = yOf(HEAD_PIN_Z + 0.55);
+  ctx.fillStyle = 'rgba(255, 240, 220, 0.08)';
+  ctx.fillRect(0, 0, W, deckStart);
+  ctx.fillStyle = 'rgba(40, 20, 30, 0.6)';
+  for (const [x, z] of PIN_SPOTS) {
+    ctx.beginPath();
+    ctx.ellipse(W / 2 + (x / LANE_W) * W, yOf(z), 0.026 * (W / LANE_W), 0.026 * pxPerM, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // the guide arrows / dots near the deck (range finders at 34-40 ft)
+  ctx.fillStyle = '#1b1320';
+  for (const b of [10, 30]) {
+    ctx.fillRect(xOf(b) - 2, yOf(-40 * FT), 4, 0.9 * pxPerM);
+  }
+  return tex(c);
+}
+
+/** the approach: boards and the two rows of dots */
+export function approachTexture(widthM: number, lenM: number, lane: number, color: string): THREE.CanvasTexture {
+  const W = 512, H = Math.round(512 * lenM / widthM);
+  const [c, ctx] = canvas(W, H);
+  boards(ctx, W, H, 21);
+  // a little darker and more worn than the lane
+  ctx.fillStyle = 'rgba(30, 14, 4, 0.18)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#1b1320';
+  const bw = W / BOARDS;
+  for (const zFt of [2, 12, 15]) {
+    const y = (zFt * FT / lenM) * H;
+    for (const b of [3, 5, 8, 11, 14, 20, 26, 29, 32, 35, 37]) {
+      ctx.beginPath();
+      ctx.arc(W - (b - 0.5) * bw, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  void lane; void color;
+  return tex(c);
+}
+
 /**
- * Basketball: an equirectangular map. Pebbled orange leather, the equator and
- * one meridian as straight seams, and the two curved seams as offset sines —
- * which is what a real ball's seams unwrap to.
+ * A house ball: a pearly swirl in the lane's neon colour, with the three
+ * finger holes. Equirectangular, so it wraps a sphere.
  */
-export function ballMaps() {
-  const W = 1024, H = 512;
-  const { c, g } = canvas(W, H);
-  const grad = g.createLinearGradient(0, 0, 0, H);
-  grad.addColorStop(0, '#d9692a'); grad.addColorStop(0.5, '#e8762f'); grad.addColorStop(1, '#c95e24');
-  g.fillStyle = grad; g.fillRect(0, 0, W, H);
-  const r = rnd(7);
-  for (let i = 0; i < 26000; i++) {
-    const x = r() * W, y = r() * H;
-    g.fillStyle = r() < 0.5 ? 'rgba(120,40,10,0.16)' : 'rgba(255,190,140,0.10)';
-    g.fillRect(x, y, 2, 2);
+export function ballTexture(accent: number, seed: number): THREE.CanvasTexture {
+  const W = 512, H = 256;
+  const [c, ctx] = canvas(W, H);
+  const col = new THREE.Color(accent);
+  const dark = col.clone().multiplyScalar(0.18);
+  const img = ctx.createImageData(W, H);
+  const r = rng(seed);
+  const p = [r() * 6, r() * 6, r() * 6, r() * 6];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const u = (x / W) * Math.PI * 2, v = (y / H) * Math.PI;
+      // swirl: nested sines, wrapping seamlessly in u
+      const s = Math.sin(3 * u + 4 * Math.sin(2 * v + p[0]) + 2 * Math.cos(u + p[1]))
+        + 0.6 * Math.sin(5 * v + 3 * Math.sin(2 * u + p[2]) + p[3]);
+      const k = THREE.MathUtils.smoothstep(s, -0.4, 1.2);
+      const i = (y * W + x) * 4;
+      const cc = dark.clone().lerp(col, k * 0.9).lerp(new THREE.Color(1, 1, 1), Math.max(0, k - 0.85) * 1.6);
+      img.data[i] = cc.r * 255; img.data[i + 1] = cc.g * 255; img.data[i + 2] = cc.b * 255; img.data[i + 3] = 255;
+    }
   }
-  // bump map shares the pebbles: light dots on grey
-  const b = canvas(W, H);
-  b.g.fillStyle = '#808080'; b.g.fillRect(0, 0, W, H);
-  const r2 = rnd(7);
-  for (let i = 0; i < 26000; i++) {
-    const x = r2() * W, y = r2() * H;
-    b.g.fillStyle = r2() < 0.5 ? '#5a5a5a' : '#a8a8a8';
-    b.g.fillRect(x, y, 2, 2);
+  ctx.putImageData(img, 0, 0);
+  // finger holes (the grip, near one pole of the map's middle band)
+  ctx.fillStyle = '#050307';
+  for (const [hx, hy, hr] of [[W * 0.25, H * 0.38, 9], [W * 0.236, H * 0.5, 8], [W * 0.264, H * 0.5, 8]] as const) {
+    ctx.beginPath(); ctx.ellipse(hx, hy, hr * 0.55, hr, 0, 0, Math.PI * 2); ctx.fill();
   }
-  const seam = (gg: CanvasRenderingContext2D, col: string, w: number) => {
-    gg.strokeStyle = col; gg.lineWidth = w; gg.lineCap = 'round';
-    gg.beginPath(); gg.moveTo(0, H / 2); gg.lineTo(W, H / 2); gg.stroke();
-    for (const x of [W * 0.25, W * 0.75]) { gg.beginPath(); gg.moveTo(x, 0); gg.lineTo(x, H); gg.stroke(); }
-    for (const off of [0, W / 2]) {
-      gg.beginPath();
-      for (let x = 0; x <= W / 2; x += 4) {
-        const y = H / 2 + Math.sin((x / (W / 2)) * Math.PI) * H * 0.36;
-        if (x === 0) gg.moveTo(off + x, y); else gg.lineTo(off + x, y);
+  return tex(c);
+}
+
+/**
+ * The pin's stripes, for a lathe whose texture v runs up the pin: `heightAt(v)`
+ * is the height (m) at that v. Two red bands round the neck.
+ */
+export function pinTexture(heightAt: (v: number) => number): THREE.CanvasTexture {
+  const W = 4, H = 512;
+  const [c, ctx] = canvas(W, H);
+  for (let row = 0; row < H; row++) {
+    const v = 1 - row / (H - 1);
+    const y = heightAt(v) / 0.0254; // inches
+    const red = (y > 9.05 && y < 9.55) || (y > 10.2 && y < 10.7);
+    ctx.fillStyle = red ? '#e0103a' : '#f6f4f1';
+    ctx.fillRect(0, row, W, 1);
+  }
+  return tex(c);
+}
+
+/** the hall carpet: dark, with neon squiggles that glow under the black lights */
+export function carpetTexture(): { map: THREE.CanvasTexture; glow: THREE.CanvasTexture } {
+  const S = 512;
+  const [c, ctx] = canvas(S, S);
+  const [g, gx] = canvas(S, S);
+  ctx.fillStyle = '#0a0812';
+  ctx.fillRect(0, 0, S, S);
+  gx.fillStyle = '#000';
+  gx.fillRect(0, 0, S, S);
+  const r = rng(99);
+  const cols = ['#ff3fa4', '#39ff88', '#3fb6ff', '#b46bff'];
+  for (let i = 0; i < 46; i++) {
+    const col = cols[i % cols.length];
+    const x = r() * S, y = r() * S, k = r();
+    for (const [cx, alpha] of [[ctx, 0.85], [gx, 1]] as const) {
+      cx.save();
+      cx.translate(x, y);
+      cx.rotate(r() * Math.PI * 2);
+      cx.globalAlpha = alpha;
+      cx.strokeStyle = col; cx.fillStyle = col; cx.lineWidth = 3;
+      if (k < 0.35) { // squiggle
+        cx.beginPath();
+        for (let t = 0; t <= 1; t += 0.05) cx.lineTo(t * 60 - 30, Math.sin(t * 12) * 6);
+        cx.stroke();
+      } else if (k < 0.6) { // ring
+        cx.beginPath(); cx.arc(0, 0, 6 + r() * 6, 0, Math.PI * 2); cx.stroke();
+      } else if (k < 0.8) { // triangle
+        cx.beginPath(); cx.moveTo(0, -9); cx.lineTo(8, 6); cx.lineTo(-8, 6); cx.closePath(); cx.stroke();
+      } else { // dots
+        for (let d = 0; d < 3; d++) { cx.beginPath(); cx.arc(d * 9 - 9, 0, 2.4, 0, Math.PI * 2); cx.fill(); }
       }
-      gg.stroke();
+      cx.restore();
     }
-  };
-  seam(g, '#1b0e08', 7);
-  seam(b.g, '#202020', 9);
-  return { map: tex(c), bump: tex(b.c, false) };
-}
-
-/** Diamond mesh netting, white cord on transparent. Tiled across the cage. */
-export function netTexture() {
-  const S = 256;
-  const { c, g } = canvas(S, S);
-  g.clearRect(0, 0, S, S);
-  g.strokeStyle = 'rgba(235,242,255,0.95)';
-  g.lineWidth = 5;
-  g.beginPath();
-  g.moveTo(0, 0); g.lineTo(S, S);
-  g.moveTo(S, 0); g.lineTo(0, S);
-  g.stroke();
-  // knots
-  g.fillStyle = 'rgba(245,248,255,1)';
-  for (const [x, y] of [[0, 0], [S, 0], [0, S], [S, S], [S / 2, S / 2]]) { g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill(); }
-  const t = tex(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
-}
-
-/** Backboard face: white acrylic, blue border and shooter's square. */
-export function boardTexture() {
-  const W = 512, H = 340;
-  const { c, g } = canvas(W, H);
-  g.fillStyle = '#d9dfea'; g.fillRect(0, 0, W, H);
-  const gr = g.createLinearGradient(0, 0, 0, H);
-  gr.addColorStop(0, 'rgba(255,255,255,0.6)'); gr.addColorStop(1, 'rgba(180,195,220,0.35)');
-  g.fillStyle = gr; g.fillRect(0, 0, W, H);
-  g.strokeStyle = '#1f5fd6'; g.lineWidth = 14; g.strokeRect(10, 10, W - 20, H - 20);
-  // shooter's square, sitting on the rim line
-  g.lineWidth = 10;
-  g.strokeRect(W / 2 - 92, H - 196, 184, 132);
-  return tex(c);
-}
-
-/** Dark floor with a faint blue tile grid. */
-export function floorTexture() {
-  const S = 512;
-  const { c, g } = canvas(S, S);
-  g.fillStyle = '#0b1020'; g.fillRect(0, 0, S, S);
-  const r = rnd(3);
-  for (let i = 0; i < 4000; i++) { g.fillStyle = `rgba(120,150,220,${r() * 0.05})`; g.fillRect(r() * S, r() * S, 2, 2); }
-  g.strokeStyle = 'rgba(70,120,255,0.22)'; g.lineWidth = 3;
-  g.strokeRect(0, 0, S, S);
-  const t = tex(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
-}
-
-/** The counter's front panel: the instruction, in the cabinet's own lettering. */
-export function consoleTexture(accent: string) {
-  const W = 1024, H = 128;
-  const { c, g } = canvas(W, H);
-  const gr = g.createLinearGradient(0, 0, 0, H);
-  gr.addColorStop(0, '#16213d'); gr.addColorStop(1, '#0c1326');
-  g.fillStyle = gr; g.fillRect(0, 0, W, H);
-  g.fillStyle = accent; g.fillRect(0, 0, W, 6);
-  g.font = 'italic 900 58px system-ui, -apple-system, Segoe UI, sans-serif';
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillStyle = '#eaf2ff';
-  g.fillText('DRAG AND RELEASE TO THROW', W / 2, H / 2 + 6);
-  return tex(c);
-}
-
-export interface BoardState {
-  score: number;
-  time: number;
-  best: number;
-  /** a short flashing line: ON FIRE, 3 POINTS, GAME OVER... */
-  banner: string;
-  accent: string;
-  name: string;
-}
-
-/** the logo for the scoreboards; boards redraw once it's in (Cage.drawBoard keys on it) */
-export const logo = { img: new Image(), ready: false };
-logo.img.onload = () => { logo.ready = true; };
-logo.img.src = `${import.meta.env.BASE_URL}logo.svg`;
-
-/**
- * Felt: the cabinet's carpeted back panel and ramp. Fine fibre speckle and a
- * soft nap at mid-scale over a flat colour (the material's colour tints it),
- * plus a matching bump map so light catches the pile.
- */
-export function feltMaps() {
-  const S = 512;
-  const r = rnd(11);
-  const { c, g } = canvas(S, S);
-  // near-white, so the material's colour comes through as it was
-  g.fillStyle = '#ececec'; g.fillRect(0, 0, S, S);
-  // nap: big soft blotches
-  for (let i = 0; i < 260; i++) {
-    const x = r() * S, y = r() * S, rad = 10 + r() * 34, v = r() < 0.5 ? 165 : 255;
-    const gr = g.createRadialGradient(x, y, 0, x, y, rad);
-    gr.addColorStop(0, `rgba(${v},${v},${v},0.32)`); gr.addColorStop(1, `rgba(${v},${v},${v},0)`);
-    g.fillStyle = gr;
-    for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) { g.save(); g.translate(ox, oy); g.fillRect(x - rad, y - rad, rad * 2, rad * 2); g.restore(); }
   }
-  // fibres: thousands of short random strokes
-  g.lineWidth = 1;
-  for (let i = 0; i < 40000; i++) {
-    const x = r() * S, y = r() * S, a = r() * Math.PI * 2, l = 1.5 + r() * 3.5, v = 115 + r() * 140;
-    g.strokeStyle = `rgba(${v},${v},${v},${0.3 + r() * 0.4})`;
-    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
-  }
-  const map = tex(c);
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  const bump = tex(c, false);
-  bump.wrapS = bump.wrapT = THREE.RepeatWrapping;
-  return { map, bump };
+  const map = tex(c), glow = tex(g);
+  for (const t of [map, glow]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; }
+  return { map, glow };
+}
+
+/** a soft round shadow, for contact shadows under balls and pins */
+export function blobTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const [c, ctx] = canvas(S, S);
+  const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  g.addColorStop(0, 'rgba(0,0,0,0.85)');
+  g.addColorStop(0.45, 'rgba(0,0,0,0.45)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  return tex(c, false);
 }
 
 /**
- * The LED scoreboard over the backboard. Redrawn only when what it shows
- * changes (see Cage.drawBoard).
+ * Text drawn as a neon sign: a coloured glow round a near-white core. Used on
+ * the masking units over the pins.
  */
-export class Scoreboard {
-  readonly c: HTMLCanvasElement;
-  private g: CanvasRenderingContext2D;
-  readonly texture: THREE.CanvasTexture;
-  constructor() {
-    const { c, g } = canvas(640, 260);
-    this.c = c; this.g = g;
-    this.texture = tex(c);
+export function neonText(text: string, color: string, w = 512, h = 128, font = '900 italic 84px system-ui, sans-serif'): THREE.CanvasTexture {
+  const [c, ctx] = canvas(w, h);
+  ctx.font = font;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = color;
+  for (const blur of [28, 14]) {
+    ctx.shadowBlur = blur;
+    ctx.fillStyle = color;
+    ctx.fillText(text, w / 2, h / 2);
   }
-
-  draw(s: BoardState) {
-    const g = this.g, W = this.c.width, H = this.c.height;
-    g.fillStyle = '#060a16'; g.fillRect(0, 0, W, H);
-    // LED dot texture
-    g.fillStyle = 'rgba(40,60,110,0.25)';
-    for (let y = 4; y < H; y += 8) for (let x = 4; x < W; x += 8) g.fillRect(x, y, 2, 2);
-    g.strokeStyle = s.accent; g.lineWidth = 6; g.strokeRect(6, 6, W - 12, H - 12);
-    const glow = (col: string, blur: number) => { g.shadowColor = col; g.shadowBlur = blur; };
-    g.textBaseline = 'alphabetic';
-    // header: the logo (public/logo.svg) and the player's best
-    if (logo.ready) {
-      const lh = 40, lw = lh * (logo.img.naturalWidth / logo.img.naturalHeight || 3.94);
-      g.drawImage(logo.img, 24, 18, lw, lh);
-    }
-    g.textAlign = 'right';
-    g.font = '800 22px system-ui, sans-serif';
-    glow('transparent', 0); g.fillStyle = '#9fb1d6';
-    g.fillText(`BEST ${s.best}`, W - 28, 48);
-    // labels
-    g.font = '800 20px system-ui, sans-serif';
-    g.textAlign = 'left'; g.fillStyle = '#9fb1d6'; g.fillText('SCORE', 28, 92);
-    g.textAlign = 'right'; g.fillText('TIME', W - 28, 92);
-    // numbers
-    g.font = '900 112px ui-monospace, SFMono-Regular, Menlo, monospace';
-    g.textAlign = 'left'; glow('#ffb347', 22); g.fillStyle = '#ffcf5a';
-    g.fillText(String(s.score), 24, 200);
-    g.textAlign = 'right';
-    const low = s.time <= 10;
-    glow(low ? '#ff4d5e' : '#4dd2ff', 22); g.fillStyle = low ? '#ff7a85' : '#7fe3ff';
-    g.fillText(String(Math.max(0, Math.ceil(s.time))), W - 24, 200);
-    glow('transparent', 0);
-    // footer: name / banner
-    g.font = '800 22px system-ui, sans-serif';
-    g.textAlign = 'center';
-    if (s.banner) { glow('#ff9a3d', 12); g.fillStyle = '#ffd08a'; g.fillText(s.banner, W / 2, H - 22); }
-    else { g.fillStyle = '#c9d6f2'; g.fillText(s.name.toUpperCase(), W / 2, H - 22); }
-    glow('transparent', 0);
-    this.texture.needsUpdate = true;
-  }
+  ctx.shadowBlur = 4;
+  ctx.fillStyle = '#ffffff';
+  ctx.globalAlpha = 0.85;
+  ctx.fillText(text, w / 2, h / 2);
+  return tex(c);
 }
 
-/** Name plate over a cage: avatar circle and name. */
-export function nameTag(name: string, accent: string, avatar?: HTMLImageElement) {
-  const { c, g } = canvas(512, 112);
-  const draw = () => {
-    g.clearRect(0, 0, 512, 112);
-    g.fillStyle = 'rgba(8,14,30,0.82)';
-    g.beginPath(); g.roundRect(4, 8, 504, 96, 16); g.fill();
-    g.strokeStyle = accent; g.lineWidth = 5; g.stroke();
-    g.save(); g.beginPath(); g.arc(56, 56, 38, 0, 7); g.clip();
-    g.fillStyle = accent; g.fillRect(18, 18, 76, 76);
-    if (avatar && avatar.complete && avatar.naturalWidth) g.drawImage(avatar, 18, 18, 76, 76);
-    g.restore();
-    g.fillStyle = '#eef4ff';
-    g.font = '800 44px system-ui, -apple-system, Segoe UI, sans-serif';
-    g.textBaseline = 'middle';
-    g.fillText(name, 112, 58, 380);
-    t.needsUpdate = true;
-  };
-  const t = tex(c);
-  draw();
-  if (avatar && !avatar.complete) avatar.addEventListener('load', draw, { once: true });
-  return t;
+/** a lane number, black, to lay on the boards (transparent around it) */
+export function laneNumberTexture(n: number): THREE.CanvasTexture {
+  const [c, ctx] = canvas(256, 256);
+  ctx.font = '900 italic 200px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#0d0b10';
+  ctx.fillText(String(n), 128, 136);
+  return tex(c);
 }
