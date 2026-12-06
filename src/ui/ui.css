@@ -39,8 +39,8 @@ html, body {
 .hm-mark .a { color: #7fb6ff; text-shadow: 0 0 22px rgba(77, 155, 255, 0.65); }
 .hm-mark .b { color: #ffb066; text-shadow: 0 0 22px rgba(255, 140, 50, 0.6); }
 .hm-mark.sm { font-size: 30px; }
-.hm-logo { display: block; width: min(420px, 82%); height: auto; margin: 0 auto 4px; filter: drop-shadow(0 6px 18px rgba(4, 60, 140, 0.45)); }
-.hm-logo.sm { width: min(260px, 60%); }
+.hm-logo { display: block; width: min(340px, 70%); height: auto; margin: 0 auto 4px; filter: drop-shadow(0 6px 18px rgba(4, 60, 140, 0.45)); }
+.hm-logo.sm { width: min(210px, 50%); }
 .hm-tag { color: #b9cbef; font-size: 15px; margin-top: -6px; }
 .hm-hint { color: #8ea6d6; font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; font-weight: 800; }
 
