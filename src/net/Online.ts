@@ -103,6 +103,12 @@ class Online {
     this.onChange();
   }
 
+  /** in the lobby: change what I'm called (blank: the room picks a nickname) */
+  rename(name: string) {
+    if (!this.lobby) return;
+    this.net.send({ type: 'rename', name });
+  }
+
   toggleReady() {
     if (!this.lobby) return;
     this.net.send({ type: 'ready', on: !this.ready });

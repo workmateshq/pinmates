@@ -1,5 +1,5 @@
 /**
- * Menus and HUD: title (solo, create, join), the room lobby, the live score
+ * Menus and HUD: title (name, solo, create, join), the room lobby, the live score
  * sheets and toasts during a game, and the results.
  */
 import './ui.css';
@@ -9,6 +9,8 @@ import { online, avatarUrl } from '../net/Online';
 import { setSfxOn, Sfx } from '../audio/Sfx';
 import { Music } from '../audio/Music';
 import { confettiCannons } from './Confetti';
+
+const NAME_KEY = 'pinmates-name';
 
 type Screen = 'title' | 'lobby' | 'results' | 'none';
 
@@ -65,6 +67,8 @@ export class UI {
   private screens: Record<Exclude<Screen, 'none'>, HTMLDivElement>;
   private screen: Screen = 'title';
   private codeInput!: HTMLInputElement;
+  private nameInput!: HTMLInputElement;
+  private lobbyName!: HTMLInputElement;
   private status!: HTMLDivElement;
   private titleBtns: HTMLElement[] = [];
   private linkBtn!: HTMLDivElement;
@@ -114,7 +118,7 @@ export class UI {
       this.linkRoom = q;
       this.linkBtn.textContent = `Join room ${q.toUpperCase()}`;
       this.linkBtn.style.display = '';
-      void online.enter(q, '');   // straight in: the room hands out names
+      void online.enter(q, this.myName());   // straight in (blank: the room picks a nickname)
     }
     this.show('title');
   }
@@ -174,19 +178,20 @@ export class UI {
     const p = el('div', 'hm-panel', s);
     mark(p);
     el('div', 'hm-tag', p, 'Neon ten-pin bowling. Solo or up to 4 players.');
+    this.nameInput = this.buildNameInput(p);
     this.linkBtn = el('div', 'hm-btn primary', p, 'Join room');
     this.linkBtn.style.display = 'none';
-    this.linkBtn.onclick = () => void online.enter(this.linkRoom, '');
+    this.linkBtn.onclick = () => void online.enter(this.linkRoom, this.myName());
     const row = el('div', 'hm-row', p);
     const solo = el('div', 'hm-btn primary', row, 'Play solo');
     solo.onclick = () => {
       Sfx.ui();
-      this.game.setupSolo('You');
+      this.game.setupSolo(this.myName() || 'You');
       this.game.startCountdown();
       this.show('none');
     };
     const create = el('div', 'hm-btn', row, 'Create room');
-    create.onclick = () => void online.create('');
+    create.onclick = () => void online.create(this.myName());
     const join = el('div', 'hm-join', p);
     this.codeInput = el('input', 'hm-input', join) as HTMLInputElement;
     this.codeInput.placeholder = 'CODE';
@@ -195,7 +200,7 @@ export class UI {
     const jb = el('div', 'hm-btn', join, 'Join room');
     jb.onclick = () => {
       if (this.codeInput.value.length !== 4) { this.codeInput.classList.add('bad'); setTimeout(() => this.codeInput.classList.remove('bad'), 400); return; }
-      void online.join(this.codeInput.value, '');
+      void online.join(this.codeInput.value, this.myName());
     };
     this.status = el('div', 'hm-status', p);
     el('div', 'hm-hint', p, 'Grab your ball, swing up to bowl');
@@ -219,6 +224,7 @@ export class UI {
         setTimeout(() => { this.copyBtn.textContent = 'Copy invite link'; }, 1600);
       });
     };
+    this.lobbyName = this.buildNameInput(p, true);
     this.slots = el('div', 'hm-slots', p);
     this.lobbyNote = el('div', 'hm-note', p);
     const row = el('div', 'hm-row', p);
@@ -227,6 +233,36 @@ export class UI {
     const leave = el('div', 'hm-btn', row, 'Leave room');
     leave.onclick = () => this.leaveRoom();
     return s;
+  }
+
+  /** the name you've typed (remembered on this device), or '' */
+  private myName() {
+    try { return (localStorage.getItem(NAME_KEY) || '').trim().slice(0, 14); } catch { return ''; }
+  }
+
+  /**
+   * Your name: on the title (used for solo and when you join a room), and in
+   * the lobby, where changing it renames you in the room. Remembered on this
+   * device. Blank: "You" solo, a bowling nickname online.
+   */
+  private buildNameInput(parent: HTMLElement, lobby = false) {
+    const i = el('input', 'hm-input pm-name', parent) as HTMLInputElement;
+    i.placeholder = lobby ? 'Your name (blank for a nickname)' : 'Your name';
+    i.maxLength = 14;
+    i.spellcheck = false;
+    i.setAttribute('autocomplete', 'nickname');
+    i.value = this.myName();
+    const save = () => {
+      const v = i.value.replace(/\s+/g, ' ').trim().slice(0, 14);
+      try { localStorage.setItem(NAME_KEY, v); } catch { /* private mode */ }
+      if (this.nameInput && this.nameInput !== i) this.nameInput.value = v;
+      if (lobby) { if (v !== (online.me?.name ?? '')) online.rename(v); }
+    };
+    i.addEventListener('focus', () => i.select());   // (tap it to type a new one)
+    i.addEventListener('change', save);
+    i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') i.blur(); });
+    i.addEventListener('pointerdown', (e) => e.stopPropagation());
+    return i;
   }
 
   private leaveRoom() {
@@ -252,6 +288,8 @@ export class UI {
     }
     if (this.screen === 'title') this.show('lobby');
     this.lobbyCode.textContent = l.roomCode;
+    // what the room calls you (unless you're typing a new one)
+    if (document.activeElement !== this.lobbyName) this.lobbyName.value = online.me?.name ?? '';
     const [nr, na] = online.readyCount;
     this.startBtn.textContent = online.ready ? `Waiting ${nr}/${na}` : 'Start game';
     this.startBtn.classList.toggle('waiting', online.ready);
@@ -306,9 +344,11 @@ export class UI {
 
   private fillResults() {
     this.resList.textContent = '';
-    this.standings.forEach((r, i) => {
-      const row = el('div', 'hm-res' + (r.me ? ' me' : ''), this.resList);
-      el('div', 'rk', row, String(i + 1));
+    this.standings.forEach((r) => {
+      // tied scores share a place (1, 1, 3)
+      const rank = 1 + this.standings.filter((x) => x.score > r.score).length;
+      const row = el('div', `hm-res r${rank}` + (r.me ? ' me' : ''), this.resList);
+      el('div', 'rk', row, String(rank));
       const img = el('img', 'hm-av', row) as HTMLImageElement;
       img.src = avatarUrl(r.name); img.alt = '';
       const n = el('div', 'n', row, r.name);

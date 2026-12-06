@@ -35,7 +35,7 @@ const PINS_CAM_Z = HEAD_PIN_Z + 4.8;
 const css = (n: number) => '#' + n.toString(16).padStart(6, '0');
 
 /** a spare house ball sitting on a return */
-export interface Spare { mesh: THREE.Mesh; lb: number; pair: number; slot: THREE.Vector3; hoverK: number }
+export interface Spare { mesh: THREE.Mesh; kg: number; pair: number; slot: THREE.Vector3; hoverK: number }
 
 export type CamMode = 'approach' | 'follow' | 'pins';
 
@@ -456,7 +456,7 @@ export class World {
         b.rotation.set(k * 2, k * 1.3, 0);
         b.castShadow = true;
         s.add(b);
-        this.spares.push({ mesh: b, lb: k === 0 ? 12 : 16, pair, slot: b.position.clone(), hoverK: 0 });
+        this.spares.push({ mesh: b, kg: k === 0 ? 5.4 : 7.3, pair, slot: b.position.clone(), hoverK: 0 });
       }
     }
   }
@@ -567,6 +567,30 @@ export class World {
     this.camera.aspect = w / h;
     this.camera.fov = w / h < 1 ? 50 + (1 - w / h) * 36 : 50;
     this.camera.updateProjectionMatrix();
+  }
+
+  /**
+   * Compile every shader before play. The browser only compiles a material
+   * the first time it's actually drawn, which can stall a frame for most of a
+   * second (on Macs especially): otherwise that happened mid-game, the first
+   * time a hidden ball, the pit or the pinsetter came into view. So once, at
+   * load (behind the menu), everything is shown and drawn from the approach,
+   * down the lane and at the pins, then put back as it was.
+   */
+  warmUp() {
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse((o) => { if (!o.visible) { hidden.push(o); o.visible = true; } });
+    const c = this.camera;
+    const was = c.position.clone(), q = c.quaternion.clone();
+    this.renderer.compile(this.scene, c);
+    const x0 = laneX(this.mine);
+    for (const [y, z, lz] of [[CAMERA.y, CAMERA.z, CAMERA.lookZ], [0.8, -9, -17], [0.72, PINS_CAM_Z, HEAD_PIN_Z - 1]]) {
+      c.position.set(x0, y, z);
+      c.lookAt(x0, 0.2, lz);
+      this.composer.render(0.016);
+    }
+    for (const o of hidden) o.visible = false;
+    c.position.copy(was); c.quaternion.copy(q);
   }
 
   render(dt: number, t: number) {

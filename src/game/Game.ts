@@ -268,7 +268,7 @@ export class Game {
     const standings = this.seats
       .filter((s) => s.kind !== 'empty')
       .map((s) => ({ name: s.name, score: s.sheet.total, me: s.kind === 'me', bot: s.kind === 'bot' }))
-      .sort((a, b) => b.score - a.score);
+      .sort((a, b) => b.score - a.score || Number(b.me) - Number(a.me));   // (a tie: you first)
     this.onEnd(standings);
   }
 
@@ -369,7 +369,7 @@ export class Game {
       // (only if it's nearer the pointer than your own ball)
       const sp = this.spareUnder(e.clientX, e.clientY);
       const ray = this.rayAt(e.clientX, e.clientY);
-      if (sp && me.lane.canBowl && ray.distanceSqToPoint(sp.slot) < ray.distanceSqToPoint(me.lane.ballPos)) { me.lane.swapBall(sp); this.onToast(`${me.lane.lb} LB BALL`); }
+      if (sp && me.lane.canBowl && ray.distanceSqToPoint(sp.slot) < ray.distanceSqToPoint(me.lane.ballPos)) { me.lane.swapBall(sp); this.onToast(`${me.lane.kg.toFixed(1)} KG BALL`); }
       if (!me.lane.take()) return;
       Sfx.pickup();
       this.held = true;

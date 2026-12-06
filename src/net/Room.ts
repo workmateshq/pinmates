@@ -24,8 +24,8 @@ export function generateRoomCode(): string {
 }
 
 /**
- * Everyone gets a name from here when they join (nobody types one): bowling
- * alley nicknames. Max 14 characters (cleanName).
+ * A player who hasn't typed a name gets one of these bowling alley
+ * nicknames. Max 14 characters (cleanName).
  */
 export const PIN_NAMES = [
   'STRIKER', 'HOOKSHOT', 'SPLITZ', 'TURKEY', 'KINGPIN', 'POCKET', 'HEADPIN', 'BACKUP',
@@ -69,17 +69,25 @@ export class GameRoom {
     if (this.players.has(id)) return { ok: false, error: 'Already in this room.' };
     if (this.players.size >= MAX_PLAYERS) return { ok: false, error: 'This room is full (four players).' };
     if (this.phase === 'round') return { ok: false, error: 'A round is under way in this room. Try again when it ends.' };
-    // `name` is only a preference: the name you had before the room changed
-    // hands keeps you as you. Otherwise a free one from the list, at random.
-    const used = new Set([...this.players.values()].map((p) => p.name));
-    const free = PIN_NAMES.filter((x) => !used.has(x));
-    const want = String(name ?? '').trim().toUpperCase();
-    let n = free.includes(want) ? want : free[Math.floor(Math.random() * free.length)];
-    if (!n) { let i = 1; while (used.has(`PLAYER ${i}`)) i++; n = `PLAYER ${i}`; }
-    this.players.set(id, { id, name: n, ready: false, score: 0 });
+    // the name they typed (made unique), or a free nickname from the list
+    this.players.set(id, { id, name: this.nameFor(id, name), ready: false, score: 0 });
     this.order.push(id);
     if (!this.hostId) this.hostId = id;
     return { ok: true, payload: { playerId: id, ...this.lobbyPayload() } };
+  }
+
+  /** `want` if it's free (or "WANT 2"...), or with nothing typed, a free nickname */
+  private nameFor(id: string, want: unknown): string {
+    const used = new Set([...this.players.values()].filter((p) => p.id !== id).map((p) => p.name.toUpperCase()));
+    const typed = String(want ?? '').replace(/\s+/g, ' ').trim().slice(0, 14);
+    if (typed) {
+      if (!used.has(typed.toUpperCase())) return typed;
+      for (let i = 2; ; i++) { const n = `${typed.slice(0, 12)} ${i}`; if (!used.has(n.toUpperCase())) return n; }
+    }
+    const free = PIN_NAMES.filter((x) => !used.has(x));
+    if (free.length) return free[Math.floor(Math.random() * free.length)];
+    let i = 1; while (used.has(`PLAYER ${i}`)) i++;
+    return `PLAYER ${i}`;
   }
 
   leave(id: string) {
@@ -101,6 +109,11 @@ export class GameRoom {
       case 'roll': // my ball has settled: my sheet and the pins left
         me.score = Math.max(0, Math.floor(Number(msg.score) || 0));
         others((pid) => this.hooks.send(pid, 'roll', { ...msg, from: id }));
+        return;
+      case 'rename': // in the lobby: what I want to be called
+        if (this.phase === 'round') return;
+        me.name = this.nameFor(id, msg.name) ;
+        this.broadcastLobby();
         return;
       case 'ready': // "I'm in for the next round" (or not, again)
         me.ready = !!msg.on;

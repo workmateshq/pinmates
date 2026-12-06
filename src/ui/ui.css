@@ -107,9 +107,9 @@ html, body {
 }
 .hm-res.me { background: rgba(47, 111, 224, 0.4); border: 1px solid rgba(140, 190, 255, 0.5); }
 .hm-res .rk { font: 900 20px system-ui; color: #9fb4dd; text-align: center; }
-.hm-res:nth-child(1) .rk { color: #ffd23f; }
-.hm-res:nth-child(2) .rk { color: #d6e0f0; }
-.hm-res:nth-child(3) .rk { color: #e8a26a; }
+.hm-res.r1 .rk { color: #ffd23f; }
+.hm-res.r2 .rk { color: #d6e0f0; }
+.hm-res.r3 .rk { color: #e8a26a; }
 .hm-res .hm-av { width: 36px; height: 36px; }
 .hm-res .n { font-weight: 800; }
 .hm-res .n small { color: #8ea6d6; font-weight: 700; margin-left: 6px; font-size: 11px; letter-spacing: 0.06em; }

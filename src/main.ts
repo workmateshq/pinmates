@@ -9,6 +9,7 @@ unlockAudio();
 const world = new World(document.getElementById('app')!);
 const game = new Game(world);
 const ui = new UI(game);
+world.warmUp();   // every shader compiled now, not mid-roll
 
 let last = performance.now();
 function frame(now: number) {

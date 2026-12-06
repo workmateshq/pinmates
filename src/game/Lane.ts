@@ -102,8 +102,8 @@ export class Lane {
   private ballSpin = 0;
   /** standing pins held still until a ball is about to arrive */
   private pinsLocked = true;
-  /** the ball's weight (lb): 14 for the lane's own, house balls 12 or 16 */
-  lb = 14;
+  /** the ball's weight (kg): 6.4 for the lane's own, house balls 5.4 or 7.3 */
+  kg = 6.4;
   /** the pointer is over this ball on the return (yours, ready to pick up) */
   hover = false;
   /** your ball, waiting for you: it glows a little */
@@ -408,12 +408,12 @@ export class Lane {
    * Swap your ball (on the return) for a house ball: the house ball becomes
    * the one you bowl, and yours stays where it sat on the tray.
    */
-  swapBall(sp: { mesh: THREE.Mesh; lb: number; slot: THREE.Vector3 }) {
+  swapBall(sp: { mesh: THREE.Mesh; kg: number; slot: THREE.Vector3 }) {
     if (!this.canBowl) return;
     const mat = this.ballMesh.material;
     this.ballMesh.material = sp.mesh.material;
     sp.mesh.material = mat;
-    [this.lb, sp.lb] = [sp.lb, this.lb];
+    [this.kg, sp.kg] = [sp.kg, this.kg];
     const slot = sp.slot.clone();
     const rot = this.ballMesh.rotation.clone();
     this.ballMesh.rotation.copy(sp.mesh.rotation);
@@ -422,7 +422,7 @@ export class Lane {
     sp.mesh.position.copy(this.rackPos);
     this.ballMesh.position.copy(slot);
     this.rackPos.copy(slot);
-    const m = this.lb * 0.4536;
+    const m = this.kg;
     const I = m * BALL_RG * BALL_RG;
     this.ball.setAdditionalMassProperties(m, { x: 0, y: 0, z: 0 }, { x: I, y: I, z: I }, UPRIGHT, false);
   }
