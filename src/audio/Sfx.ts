@@ -4,7 +4,14 @@
  * the gutter, the pinsetter and ball return, and strike / spare jingles.
  * The context starts on the first tap or key, which is when browsers allow sound.
  */
+import crashUrl from '../sfx/bowling-pins-strike.mp3';
+import pinUrl from '../sfx/single-pin.mp3';
+
 let ac: AudioContext | null = null;
+/** recordings, decoded once the context exists */
+let crashBuf: AudioBuffer | null = null;
+let pinBuf: AudioBuffer | null = null;
+let loaded = false;
 let master: GainNode | null = null;
 let noiseBuf: AudioBuffer | null = null;
 const SFX_GAIN = 0.8;
@@ -55,6 +62,14 @@ function ctx(): AudioContext | null {
       d[i] = i % 2 ? w : last * 3.5;
     }
   }
+  if (!loaded) {
+    loaded = true;
+    const a = ac;
+    const load = (url: string, set: (b: AudioBuffer) => void) =>
+      fetch(url).then((r) => r.arrayBuffer()).then((b) => a.decodeAudioData(b)).then(set).catch(() => {});
+    load(crashUrl, (b) => { crashBuf = b; });
+    load(pinUrl, (b) => { pinBuf = b; });
+  }
   if (ac.state === 'suspended') void ac.resume();
   return ac;
 }
@@ -100,91 +115,27 @@ const now = () => (ctx()?.currentTime ?? 0);
 let far = 1;
 export function setFar(v: number) { far = v; }
 
-/** how many pin sounds may start in a short window (a strike is dozens of contacts) */
-let voices = 0;
-let voicesT = 0;
-const lastHit = new Map<string, number>();
-
-/**
- * One knock on a pin, modal synthesis: a sub-millisecond click (the hard
- * nylon / Surlyn coating) excites a bank of narrow resonances (the rock
- * maple body, part hollow), each decaying fast like wood does. Every pin
- * rings a little differently.
- */
-function knock(t: number, v: number, base: number, ratios: number[], qs: number[], gains: number[], muffle = 0) {
-  const a = ctx(); if (!a || !master || !noiseBuf) return;
-  const out = a.createGain();
-  out.gain.value = 1;
-  let dest: AudioNode = out;
-  if (muffle) {
-    const lp = a.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400 - muffle * 900; lp.Q.value = 0.5;
-    out.connect(lp); dest = lp;
-  }
-  dest.connect(master);
-  if (room) { const send = a.createGain(); send.gain.value = 0.9; dest.connect(send).connect(room); }
-  // the excitation: a very short noise burst; harder hits are brighter (shorter)
-  const src = a.createBufferSource();
-  src.buffer = noiseBuf;
-  const ex = a.createGain();
-  const len = 0.0035 - v * 0.002;
-  ex.gain.setValueAtTime(0, t);
-  ex.gain.linearRampToValueAtTime(1, t + 0.0004);
-  ex.gain.exponentialRampToValueAtTime(0.0001, t + len + 0.004);
-  src.connect(ex);
-  const detune = 0.92 + Math.random() * 0.16;
-  ratios.forEach((r, i) => {
-    const f = a.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.value = base * r * detune * (0.985 + Math.random() * 0.03);
-    f.Q.value = qs[i];
-    const g = a.createGain();
-    // a narrow bandpass passes little energy: make it up, and brighter for hard hits
-    g.gain.value = gains[i] * (qs[i] / 6) * (i === 0 ? 1 : 0.55 + v * 0.6);
-    ex.connect(f).connect(g).connect(out);
-  });
-  // the coating's crack: the direct click, high-passed
-  const hp = a.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2800; hp.Q.value = 0.7;
-  const cg = a.createGain(); cg.gain.value = 0.35 + v * 0.5;
-  ex.connect(hp).connect(cg).connect(out);
-  out.gain.value = v * v * 0.9 + 0.04;
-  src.start(t, Math.random() * 1.5, 0.08);
-}
-
-export type PinHit = 'ball' | 'pin' | 'deck' | 'pit';
-
 export const Sfx = {
   /**
-   * A pin being hit. `force` is the contact force (N), `key` identifies the
-   * pair so one impact (several physics steps of contact) sounds once.
+   * A pin landing on the deck as it falls: the recorded knock, as loud as the
+   * impact, with a touch of the room. `force` is the contact force (N).
    */
-  pin(force: number, kind: PinHit, key: string) {
-    const a = ctx(); if (!a) return;
-    const t0 = a.currentTime;
-    const last = lastHit.get(key) ?? -1;
-    if (t0 - last < 0.06) return;
-    lastHit.set(key, t0);
-    if (t0 - voicesT > 0.06) { voicesT = t0; voices = 0; }
-    if (voices >= 9) return;
-    voices++;
-    const v = Math.min(1, Math.max(0, (Math.log10(force) - 1.5) / (kind === 'ball' ? 2.1 : 1.6))) * far;
-    if (v < 0.03) return;
-    const t = t0 + Math.random() * 0.006;
-    if (kind === 'ball') {
-      // the ball driving into the pocket: a heavy thock under the pin's crack
-      tone(t, 120, 0.13, 'sine', 0.55 * v, 0.001, 62);
-      noise(t, 0.05, 'lowpass', 700, 0.8, 0.4 * v, 0.001);
-      knock(t, v, 760, [1, 2.31, 4.18, 6.05], [55, 48, 40, 30], [1, 0.75, 0.5, 0.3]);
-    } else if (kind === 'pin') {
-      // pin on pin: the bright, sharp clack that makes a strike
-      knock(t, v, 880, [1, 2.31, 4.18, 6.05], [60, 50, 42, 32], [1, 0.8, 0.55, 0.35]);
-    } else if (kind === 'deck') {
-      // a pin falling onto the deck or a kickback: deeper, woodier, with the floor in it
-      noise(t, 0.04, 'lowpass', 420, 0.7, 0.3 * v, 0.001);
-      knock(t, v * 0.85, 560, [1, 2.4, 4.4], [45, 38, 30], [1, 0.6, 0.35]);
-    } else {
-      // into the pit: muffled by the cushion and the dark
-      knock(t, v * 0.6, 520, [1, 2.4], [35, 30], [1, 0.5], 1);
-    }
+  pinFall(force: number, muffled = false) {
+    const a = ctx(); if (!a || !master || !pinBuf) return;
+    const now = a.currentTime;
+    // log-scaled: ~60 N is a pin tipping softly over, ~3 kN is one thrown down hard
+    const v = Math.min(1, Math.max(0.12, (Math.log10(force) - 1.7) / 1.8));
+    const src = a.createBufferSource();
+    src.buffer = pinBuf;
+    src.playbackRate.value = 0.97 + Math.random() * 0.06; // no two pins quite alike
+    const g = a.createGain();
+    g.gain.value = v * v * 1.1 * far * (muffled ? 0.4 : 1);
+    let tail: AudioNode = g;
+    if (muffled) { const lp = a.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1200; g.connect(lp); tail = lp; }
+    src.connect(g);
+    tail.connect(master);
+    if (room) { const send = a.createGain(); send.gain.value = 0.85; tail.connect(send).connect(room); }
+    src.start(now + Math.random() * 0.004);
   },
 
   /**
@@ -213,16 +164,21 @@ export const Sfx = {
     tone(t, 90, 0.18, 'sine', 0.7 * far, 0.002, 50);
     noise(t, 0.08, 'lowpass', 900, 0.8, 0.35 * far);
   },
-  /** the big one */
-  strike() {
-    const t = now() + 0.1;
-    [523, 659, 784, 1047, 1319].forEach((f, i) => tone(t + i * 0.07, f, 0.22, 'square', 0.09));
-    [1047, 1319, 1568].forEach((f) => tone(t + 0.42, f, 0.6, 'triangle', 0.12));
-    noise(t + 0.42, 0.5, 'highpass', 6000, 0.6, 0.08);
-  },
-  spare() {
-    const t = now() + 0.1;
-    [659, 784, 988, 1319].forEach((f, i) => tone(t + i * 0.08, f, 0.2, 'triangle', 0.14));
+  /**
+   * The recorded crash of the pins (strikes and spares). It starts at the
+   * ball's impact, so `offset` skips what's already happened: it's called the
+   * moment the last pin is clearly going down.
+   */
+  crash(offset = 0) {
+    const a = ctx(); if (!a || !master || !crashBuf) return;
+    if (offset >= crashBuf.duration - 0.3) return;
+    const src = a.createBufferSource();
+    src.buffer = crashBuf;
+    const g = a.createGain();
+    g.gain.value = far * 1.1;
+    src.connect(g).connect(master);
+    if (room) { const send = a.createGain(); send.gain.value = 0.35; g.connect(send).connect(room); }
+    src.start(a.currentTime, offset);
   },
   /** a gutter ball: a sad little slide down */
   gutter() {

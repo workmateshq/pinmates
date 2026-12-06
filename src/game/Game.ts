@@ -13,7 +13,7 @@ import {
 import type { Lane } from './Lane';
 import { Sheet, type Rack } from './Sheet';
 import type { World, Spare } from './World';
-import { Sfx, setFar, type PinHit } from '../audio/Sfx';
+import { Sfx, setFar } from '../audio/Sfx';
 import { Music } from '../audio/Music';
 import { online, avatarUrl, type RollMsg, type ShotMsg } from '../net/Online';
 import { PIN_NAMES, type RoomPlayer } from '../net/Room';
@@ -86,6 +86,11 @@ export class Game {
   playT = 0;
   best = 0;
   private t = 0;
+  /** per lane: when this ball first hit a pin (-1: not yet), and whether the recorded crash has started */
+  private impactT = [-1, -1, -1, -1];
+  private crashed = [false, false, false, false];
+  /** per lane: pins that have already sounded falling this ball */
+  private fell = [0, 0, 0, 0];
   private overT = 0;
   private lastBeep = 0;
   private online = false;
@@ -119,13 +124,19 @@ export class Game {
       const pinInvolved = a?.kind === 'pin' || b?.kind === 'pin';
       if (!pinInvolved) return;
       const lane = this.world.lanes[tag.lane];
+      if (byBall && this.impactT[lane.index] < 0) this.impactT[lane.index] = this.t;
+      // a pin that's falling, hitting the deck (or the pit): it sounds once, as hard as it lands
+      const other = a?.kind === 'pin' ? b : a;
       const pinTag = a?.kind === 'pin' ? a : b;
-      let kind: PinHit = 'deck';
-      if (byBall) kind = 'ball';
-      else if (a?.kind === 'pin' && b?.kind === 'pin') kind = 'pin';
-      else if (pinTag && lane.pins[pinTag.index].body.translation().y < -0.08) kind = 'pit';
-      const key = `${a?.kind}${a?.lane}.${a?.index}-${b?.kind}${b?.lane}.${b?.index}`;
-      this.atVolume(lane, () => Sfx.pin(force, kind, key));
+      if (pinTag && (!other || other.kind === 'static') && !this.crashed[lane.index]) {
+        const fell = this.fell[lane.index];
+        const bit = 1 << pinTag.index;
+        if (!(fell & bit) && lane.tilted(pinTag.index)) {
+          this.fell[lane.index] |= bit;
+          const inPit = lane.pins[pinTag.index].body.translation().y < -0.08;
+          this.atVolume(lane, () => Sfx.pinFall(force, inPit));
+        }
+      }
       if (byBall && lane.index === this.world.mine && force > 1500) this.world.bump(0.18);
     };
     const el = world.renderer.domElement;
@@ -293,12 +304,11 @@ export class Game {
       const w = s.streak < words.length ? words[s.streak] : `${s.streak}-BAGGER!`;
       led.say(w, 'rainbow', 3.4, true);
       if (s.streak === 1 && Math.random() < 0.5) led.say(['BOOM!', 'NAILED IT', 'KABOOM!', 'PERFECT'][Math.floor(Math.random() * 4)], 'pink', 1.8);
-      if (me) { Sfx.strike(); this.world.bump(0.35); }
+      if (me) this.world.bump(0.35);
     } else {
       s.streak = 0;
       if (!firstBall && left === 0) {
         led.say('SPARE!', 'green', 2.8, true);
-        if (me) Sfx.spare();
       } else if (knocked === 0) {
         const g = s.lane.gutter;
         led.say(g ? 'GUTTER BALL' : 'MISS', 'red', g ? 3 : 2);
@@ -599,6 +609,19 @@ export class Game {
       }
     } else if (this.phase === 'playing') {
       this.playT += dt;
+      // a big hit (6 or more pins going down): the recorded crash takes over
+      // from the single pins, skipped ahead to line up with the impact
+      for (const lane of this.world.lanes) {
+        const i = lane.index;
+        if (lane.state === 'swing') { this.impactT[i] = -1; this.crashed[i] = false; this.fell[i] = 0; continue; }
+        if (this.impactT[i] < 0 || this.crashed[i] || !lane.standingBefore) continue;
+        const since = this.t - this.impactT[i];
+        if (since > 2.5) continue;
+        if (lane.downCount(lane.standingBefore) >= 6) {
+          this.crashed[i] = true;
+          this.atVolume(lane, () => Sfx.crash(Math.max(0, since - 0.15)));
+        }
+      }
       if (this.seats.every((s) => this.seatDone(s))) this.end();
       else if (this.me && this.me.sheet.done && !this.toldWaiting && this.me.lane.state === 'off') {
         this.toldWaiting = true;

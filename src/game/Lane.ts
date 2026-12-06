@@ -14,7 +14,7 @@ import {
   BALL_MASS, BALL_R, BALL_RG, DECK_END_Z, FULL_RACK, GUTTER_W, HEAD_PIN_Z, LANE_W, OIL_END_Z,
   PIN_CG, PIN_H, PIN_I_ACROSS, PIN_I_AXIS, PIN_MASS, PIN_SPOTS, PIT_FLOOR_Y,
 } from './consts';
-import { pinHulls } from './models';
+import { pinHulls, pinOutline } from './models';
 
 export type LaneState = 'ready' | 'held' | 'swing' | 'rolling' | 'settled' | 'sweep' | 'off';
 type BallMode = 'rack' | 'hand' | 'swing' | 'lane' | 'gone' | 'return';
@@ -50,6 +50,8 @@ const _qUp = new THREE.Quaternion();
 const STAND_COS = Math.cos(THREE.MathUtils.degToRad(11));
 
 const BAR_UP = 1.02;
+/** a thinned-out profile of the pin (radius, height), to find its lowest point at any lean */
+const PROFILE_PTS = pinOutline().filter((_, i, a) => i % 4 === 0 || i === a.length - 1);
 /** the bar drops at the very front of the deck (just behind the LED screens), so nothing's ahead of it */
 const BAR_Z0 = HEAD_PIN_Z + 0.8;
 /** a pin further up the lane than this is out of play */
@@ -202,14 +204,16 @@ export class Lane {
         if (!p.live || p.kept || b.isSleeping() || !b.isEnabled()) continue;
         const r = b.rotation();
         if (r.x * r.x + r.z * r.z > 0.0012) continue;       // leaning over 4 degrees
-        if (b.translation().y > 0.003) continue;             // off the deck
+        if (Math.abs(b.translation().y) > 0.003) continue;   // not standing on the deck surface
         const lv = b.linvel(), av = b.angvel();
         if (lv.x * lv.x + lv.y * lv.y + lv.z * lv.z > 0.0036) continue;   // > 6 cm/s
         if (av.x * av.x + av.y * av.y + av.z * av.z > 0.64) continue;     // > 0.8 rad/s
         b.setLinvel({ x: 0, y: 0, z: 0 }, false);
         b.setAngvel({ x: 0, y: 0, z: 0 }, false);
         b.setRotation({ x: 0, y: r.y, z: 0, w: Math.sqrt(1 - r.y * r.y) }, false);
-        b.sleep();
+        // (never b.sleep() here: a pin forced to sleep can still be shoved by
+        // its neighbours while its contact with the deck is switched off, and
+        // it sinks into the floor. Stilled like this, Rapier sleeps it itself.)
       }
     });
 
@@ -227,7 +231,30 @@ export class Lane {
         const w = b.angvel();
         const ws = Math.hypot(w.x, w.y, w.z);
         if (ws > 50) b.setAngvel({ x: w.x * 50 / ws, y: w.y * 50 / ws, z: w.z * 50 / ws }, true);
-        if (b.translation().z > DEAD_Z) {
+        // never into the deck: if the pin's lowest point is below the surface
+        // and that point is over the deck (not hanging off its back edge into
+        // the pit, or over a gutter), lift it out and stop it sinking
+        const t = b.translation();
+        if (t.z > DECK_END_Z - PIN_H && Math.abs(t.x - this.x0) < LANE_W / 2 + PIN_H) {
+          const r = b.rotation();
+          // the pin's axis, and the direction across it that points most downward
+          const ax = 2 * (r.x * r.y - r.w * r.z), ay = 1 - 2 * (r.x * r.x + r.z * r.z), az = 2 * (r.y * r.z + r.w * r.x);
+          const side = Math.sqrt(Math.max(0, 1 - ay * ay));
+          let low = Infinity, lh = 0, lr = 0;
+          for (const q of PROFILE_PTS) { const y = q.y * ay - q.x * side; if (y < low) { low = y; lh = q.y; lr = q.x; } }
+          const under = -(t.y + low);
+          if (under > 0.002) {
+            // where that lowest point is: up the axis, then out along the downward side
+            let px = t.x + ax * lh, pz = t.z + az * lh;
+            if (side > 1e-4) { px += lr * (ay * ax) / side; pz += lr * (ay * az) / side; }
+            if (pz > DECK_END_Z + 0.01 && Math.abs(px - this.x0) < LANE_W / 2 - 0.005) {
+              b.setTranslation({ x: t.x, y: t.y + under, z: t.z }, true);
+              const lv = b.linvel();
+              if (lv.y < 0) b.setLinvel({ x: lv.x, y: 0, z: lv.z }, true);
+            }
+          }
+        }
+        if (t.z > DEAD_Z) {
           p.live = false;
           b.setEnabled(false);
           p.mesh.visible = false;
@@ -288,7 +315,6 @@ export class Lane {
       p.kept = false;
       p.mesh.visible = on;
       p.blob.visible = on;
-      if (on) p.body.sleep();
     });
     this.standingBefore = full ? FULL_RACK : keep;
     // locked: standing pins are held out of the physics until a ball comes
@@ -330,6 +356,28 @@ export class Lane {
   }
 
   /** which pins are standing now, as a bitmask (bit k = pin k+1) */
+  /** pin k is leaning well over (past ~50 deg): falling, not just rocking */
+  tilted(k: number) {
+    const r = this.pins[k].body.rotation();
+    _up.set(0, 1, 0).applyQuaternion(_q.set(r.x, r.y, r.z, r.w));
+    return _up.y < 0.65;
+  }
+
+  /** how many of the pins in `mask` are clearly down (tipped past 45 deg, off the deck, or gone) */
+  downCount(mask: number) {
+    let n = 0;
+    this.pins.forEach((p, k) => {
+      if (!(mask & (1 << k))) return;
+      if (!p.live) { n++; return; }
+      if (!p.body.isEnabled()) return;
+      const t = p.body.translation();
+      if (t.y < -0.03 || t.z < DECK_END_Z || Math.abs(t.x - this.x0) > LANE_W / 2 + 0.01) { n++; return; }
+      const r = p.body.rotation();
+      if (1 - 2 * (r.x * r.x + r.z * r.z) < 0.7) n++;
+    });
+    return n;
+  }
+
   standingMask() {
     let m = 0;
     this.pins.forEach((p, k) => {
@@ -475,7 +523,9 @@ export class Lane {
     //   0.35-0.70  table lifts them clear                  (keep)
     //   0.45-0.95  bar drops in front of the head pin (gently)
     //   0.97-1.50  bar sweeps the deadwood into the pit
-    //   1.50-1.75  bar rises at the back; 1.75-2.05 it goes home, up
+    //   1.62       the deadwood (in the pit by now) is gone
+    //   1.64-1.90  bar comes forward again, low, under the pins in the table
+    //   2.32-2.62  bar lifts at the front, clear of the pins
     //   1.85-2.30  table sets the pins down (a fresh rack, or the kept ones)
     //   2.35-2.80  table back up
     const keep = !this.sweepFull;
@@ -492,10 +542,27 @@ export class Lane {
     this.table.position.y = ty;
     const pinBase = ty - tableDown;
 
-    const by = THREE.MathUtils.lerp(BAR_UP, BAR_Y, seg(t, 0.45, 0.95)) + (BAR_UP - BAR_Y) * seg(t, 1.5, 1.75);
-    const bz = THREE.MathUtils.lerp(BAR_Z0, BAR_Z1, seg(t, 0.97, 1.5)) - (BAR_Z1 - BAR_Z0) * seg(t, 1.75, 2.05);
+    // like a real rake: it sweeps back, comes forward again low along the
+    // deck (under the pins up in the table), and only lifts at the front once
+    // the pins are down, so it never passes through the table or the pins
+    const by = THREE.MathUtils.lerp(BAR_UP, BAR_Y, seg(t, 0.45, 0.95)) + (BAR_UP - BAR_Y) * seg(t, 2.32, 2.62);
+    const bz = THREE.MathUtils.lerp(BAR_Z0, BAR_Z1, seg(t, 0.97, 1.5)) - (BAR_Z1 - BAR_Z0) * seg(t, 1.64, 1.9);
     this.bar.setNextKinematicTranslation({ x: this.x0, y: by, z: bz });
 
+    // the deadwood is in the pit now: gone
+    if (before < 1.62 && t >= 1.62) {
+      for (const p of this.pins) if (!p.kept && p.live) { p.live = false; p.body.setEnabled(false); p.mesh.visible = false; p.blob.visible = false; }
+      if (this.sweepFull) {
+        // a fresh rack, held up in the table
+        this.pins.forEach((p, k) => {
+          const [sx, sz] = PIN_SPOTS[k];
+          p.from.set(this.x0 + sx, pinBase, sz);
+          p.fromQ.identity();
+          p.kept = true; p.live = true; p.mesh.visible = true; p.blob.visible = true;
+        });
+      }
+    }
+    // (after that, so a fresh rack is drawn in the table the frame it appears)
     this.pins.forEach((p, k) => {
       if (!p.kept) return;
       // carried by the table: straightened up from where it stood, onto its spot
@@ -511,19 +578,6 @@ export class Lane {
       (p.blob.material as THREE.MeshBasicMaterial).opacity = 0.75 * Math.max(0, 1 - pinBase * 4);
     });
 
-    // the deadwood is in the pit now: gone
-    if (before < 1.62 && t >= 1.62) {
-      for (const p of this.pins) if (!p.kept && p.live) { p.live = false; p.body.setEnabled(false); p.mesh.visible = false; p.blob.visible = false; }
-      if (this.sweepFull) {
-        // a fresh rack, held up in the table
-        this.pins.forEach((p, k) => {
-          const [sx, sz] = PIN_SPOTS[k];
-          p.from.set(this.x0 + sx, pinBase, sz);
-          p.fromQ.identity();
-          p.kept = true; p.live = true; p.mesh.visible = true; p.blob.visible = true;
-        });
-      }
-    }
     if (t >= 2.3 && before < 2.3) {
       // set down: upright, still, back to being ordinary pins
       this.rack(false, this.sweepFull ? FULL_RACK : this.sweepKeep);
