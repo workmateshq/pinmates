@@ -374,12 +374,14 @@ export class UI {
   // ---------------------------------------------------------------- HUD
 
   private tipEl!: HTMLDivElement;
+  private waitEl!: HTMLDivElement;
 
   private buildHud() {
     this.hud = el('div', 'hm-hud', this.root);
     this.sheets = el('div', 'pm-sheets', this.hud);
     this.toastEl = el('div', 'hm-toast', this.hud);
     this.tipEl = el('div', 'hm-tip', this.hud, 'Grab your ball · swing up to bowl · curve your swing to hook');
+    this.waitEl = el('div', 'pm-wait', this.hud, 'Waiting for the others');
     const quit = el('div', 'hm-btn hm-quit', this.hud, online.inRoom ? 'Leave' : 'Quit');
     quit.onclick = () => {
       if (online.inRoom) { this.leaveRoom(); return; }
@@ -399,6 +401,7 @@ export class UI {
 
   /** the live score sheets, rebuilt only when a roll lands or the line-up changes */
   update() {
+    this.waitEl.classList.toggle('on', this.screen === 'none' && this.game.waitingForOthers);
     if (this.screen !== 'none') return;
     const g = this.game;
     // the how-to line: through the countdown and the first 10 s of play, then it fades

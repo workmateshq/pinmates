@@ -103,7 +103,6 @@ export class Game {
   private justPicked = false;
   private hoverSpare: Spare | null = null;
   private down: { x: number; y: number; t: number } | null = null;
-  private toldWaiting = false;
   /** last throw, for the test harness */
   lastThrow = { speed: 0, angle: 0, hook: 0, power: 0 };
 
@@ -151,6 +150,8 @@ export class Game {
   }
 
   get me(): Seat | undefined { return this.seats.find((s) => s.kind === 'me'); }
+  /** you've bowled your 10th and your lane has cleared, but others are still bowling */
+  get waitingForOthers() { const m = this.me; return this.phase === 'playing' && !!m && m.sheet.done && m.lane.state === 'off'; }
   get myScore() { return this.me?.sheet.total ?? 0; }
 
   private atVolume(lane: Lane, fn: () => void) {
@@ -224,7 +225,6 @@ export class Game {
   /** start a game: straight in, no countdown (real bowling doesn't have one) */
   startCountdown() {
     this.resetLanes();
-    this.toldWaiting = false;
     this.countdown = 0;
     this.lastBeep = 0;
     this.phase = 'playing';
@@ -623,10 +623,6 @@ export class Game {
         }
       }
       if (this.seats.every((s) => this.seatDone(s))) this.end();
-      else if (this.me && this.me.sheet.done && !this.toldWaiting && this.me.lane.state === 'off') {
-        this.toldWaiting = true;
-        this.onToast('Waiting for the others');
-      }
     } else if (this.phase === 'over') {
       this.overT += dt;
       if (this.overT > 2.6 && this.overT - dt <= 2.6) this.finish();

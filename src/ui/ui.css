@@ -256,3 +256,13 @@ html, body { background: #050403; }
   .pm-who img { display: none; }
   .pm-f .mk span { width: 50%; }
 }
+
+/* finished first: stays up until the final scores */
+.pm-wait {
+  position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%);
+  font-weight: 900; font-style: italic; font-size: clamp(22px, 5vmin, 40px); letter-spacing: 0.04em; white-space: nowrap;
+  color: #fff6de; text-shadow: 0 0 24px rgba(255, 190, 70, 0.85), 0 4px 0 rgba(30, 20, 0, 0.6);
+  opacity: 0; transition: opacity 0.4s; pointer-events: none;
+}
+.pm-wait.on { opacity: 1; animation: pm-wait-pulse 1.8s ease-in-out infinite; }
+@keyframes pm-wait-pulse { 50% { opacity: 0.55; } }
