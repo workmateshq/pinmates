@@ -7,16 +7,23 @@
  * - Guests open a WebRTC data channel to the host. They send their shots and scores and
  *   the host relays them to everyone else.
  *
+ * - When peer to peer is blocked (VPNs, company networks), mates get in through
+ *   Workmates' relay instead (Relay.ts): the host's room is on both, and a
+ *   guest who can't reach the host directly tries the relay.
+ *
  * Simpler than Roast Royale's on purpose: no link rooms and no host handover.
  * If the host leaves, the room closes and everyone is told.
  */
-import Peer, { type DataConnection } from 'peerjs';
+import Peer from 'peerjs';
 import { GameRoom, generateRoomCode, type LobbyPayload, type Msg } from './Room';
+import { RelayHost, connectRelayGuest, type Conn } from './Relay';
 
 const PEER_PREFIX = 'pinmates-v1-';
 const CONNECT_TIMEOUT_MS = 12000;
+/** a host with a relay room, or a guest, gives the PeerJS server this long before going by the relay */
+const QUICK_TIMEOUT_MS = 6000;
 /** once the matchmaking server has answered, how long to wait for the room's host */
-const HOST_TIMEOUT_MS = 8000;
+const HOST_TIMEOUT_MS = 6000;
 const SERVER_UNREACHABLE =
   "Couldn't reach the matchmaking server. A work network, VPN or ad blocker may be blocking it.";
 const HOST_UNREACHABLE =
@@ -66,8 +73,10 @@ export class Net {
   private handlers: Record<string, Handler[]> = {};
   private peer: Peer | null = null;
   private room: GameRoom | null = null;
-  private hostConn: DataConnection | null = null;
-  private conns = new Map<string, DataConnection>();
+  private hostConn: Conn | null = null;
+  private conns = new Map<string, Conn>();
+  /** the host's room on Workmates' relay, for mates who can't connect directly */
+  private relay: RelayHost | null = null;
   /** each create/join bumps this so a stale attempt's late answer is dropped */
   private attempt = 0;
   /** bumped by leave(), so a link-room retry loop stops when the player gives up */
@@ -94,8 +103,9 @@ export class Net {
   }
 
   private teardown() {
-    const { peer, hostConn } = this;
+    const { peer, hostConn, relay } = this;
     const conns = [...this.conns.values()];
+    this.relay = null;
     this.mode = null;
     this.peer = null;
     this.room = null;
@@ -105,6 +115,7 @@ export class Net {
     conns.forEach((c) => c.close());
     hostConn?.close();
     peer?.destroy();
+    relay?.stop();
   }
 
   /** Send a game message. The host hands it straight to its own room. */
@@ -130,7 +141,7 @@ export class Net {
     this.conns.forEach((conn) => { if (conn.open) conn.send({ ev, data }); });
   }
 
-  private acceptConnection(conn: DataConnection) {
+  private acceptConnection(conn: Conn) {
     conn.on('data', (raw) => {
       const msg = raw as any;
       if (!this.room || !msg || typeof msg !== 'object') return;
@@ -192,10 +203,19 @@ export class Net {
     return { ok: false, error: "Couldn't get into the room. Try again in a moment." };
   }
 
-  private tryCreate(name: string, ice: RTCIceServer[], mine: number, fixed?: string): Promise<JoinResult | 'taken'> {
+  private async tryCreate(name: string, ice: RTCIceServer[], mine: number, fixed?: string): Promise<JoinResult | 'taken'> {
     this.teardown();
     const code = fixed || generateRoomCode();
     this.dispatch('status', 'Opening a room...');
+    // The relay first: it says whether the code is free even when the PeerJS server can't be reached.
+    const relay = await RelayHost.open(PEER_PREFIX + code, (c) => this.acceptConnection(c));
+    if (mine !== this.attempt) {
+      if (relay instanceof RelayHost) relay.stop();
+      return { ok: false, error: 'Cancelled.' };
+    }
+    if (relay === 'taken') return 'taken';
+    this.teardown();
+    this.relay = relay;
     return new Promise((resolve) => {
       const p = new Peer(PEER_PREFIX + code, { debug: 0, config: { iceServers: ice } });
       this.peer = p;
@@ -208,9 +228,7 @@ export class Net {
         if (r === 'taken' || !r.ok) this.teardown();
         resolve(r);
       };
-      const timer = setTimeout(() => finish({ ok: false, error: SERVER_UNREACHABLE }), CONNECT_TIMEOUT_MS);
-      p.on('open', (id) => {
-        if (this.peer !== p) return;
+      const host = (id: string) => {
         this.mode = 'host';
         this.localId = id;
         this.room = new GameRoom(code, {
@@ -221,6 +239,18 @@ export class Net {
         if (!res.ok) return finish({ ok: false, error: (res as { error: string }).error });
         finish({ ok: true, ...res.payload });
         this.room.broadcastLobby();
+      };
+      // Can't reach the PeerJS server: host on the relay alone, if it's there.
+      const unreachable = () => {
+        if (!this.relay) return finish({ ok: false, error: SERVER_UNREACHABLE });
+        if (this.peer === p) this.peer = null;
+        p.destroy();
+        host(PEER_PREFIX + code);
+      };
+      const timer = setTimeout(unreachable, this.relay ? QUICK_TIMEOUT_MS : CONNECT_TIMEOUT_MS);
+      p.on('open', (id) => {
+        if (this.peer !== p || done) return;
+        host(id);
       });
       p.on('connection', (c) => this.acceptConnection(c));
       // Losing the signalling server doesn't drop anyone already connected;
@@ -230,15 +260,73 @@ export class Net {
         if (this.peer !== p) return;
         if (this.mode === 'host') return console.warn('PeerJS error', err);
         if (err.type === 'unavailable-id') return finish('taken');
-        const unreachable = ['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type);
-        finish({ ok: false, error: unreachable ? SERVER_UNREACHABLE : `Couldn't create a room (${err.type || err.message}).` });
+        if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) return unreachable();
+        finish({ ok: false, error: `Couldn't create a room (${err.type || err.message}).` });
       });
     });
   }
 
   // ---------------------------------------------------------------- guest
 
+  /** Straight to the host if we can; through Workmates' relay if not. */
   async join(code: string, name: string): Promise<JoinResult> {
+    const direct = await this.joinDirect(code, name);
+    if (direct.ok || (direct as { error: string }).error === 'Cancelled.') return direct;
+    const mine = this.attempt;
+    this.dispatch('status', 'Trying another way in...');
+    const conn = await connectRelayGuest(PEER_PREFIX + code);
+    if (mine !== this.attempt) {
+      if (conn && conn !== 'nohost') conn.close();
+      return { ok: false, error: 'Cancelled.' };
+    }
+    if (conn === null) return direct;
+    if (conn === 'nohost') return { ok: false, notFound: true, error: `Room ${code} not found.` };
+    this.teardown();
+    this.hostConn = conn;
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (r: JoinResult) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (mine !== this.attempt) return resolve({ ok: false, error: 'Cancelled.' });
+        if (!r.ok) this.teardown();
+        resolve(r);
+      };
+      const timer = setTimeout(() => finish({ ok: false, error: HOST_UNREACHABLE }), HOST_TIMEOUT_MS);
+      this.dispatch('status', 'Joining...');
+      this.wireHostConn(conn, () => conn.peer, finish);
+      conn.send({ ev: 'joinRoom', ack: 1, name });
+    });
+  }
+
+  /** The guest's line to the host (PeerJS or relay): the join answer, then the game. */
+  private wireHostConn(conn: Conn, myId: () => string, finish: (r: JoinResult) => void) {
+    conn.on('data', (raw) => {
+      const msg = raw as any;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.ack) {
+        if (msg.res?.ok) {
+          this.mode = 'client';
+          this.localId = myId();
+        }
+        return finish(msg.res || { ok: false, error: 'Unexpected reply from the host.' });
+      }
+      if (!msg.ev || this.mode !== 'client') return;
+      this.dispatch(msg.ev, msg.data);
+    });
+    conn.on('close', () => {
+      if (this.hostConn !== conn) return;
+      if (this.mode === 'client') {
+        this.teardown();
+        this.dispatch('disconnect', 'The host left, so the room has closed.');
+        return;
+      }
+      finish({ ok: false, error: HOST_UNREACHABLE });
+    });
+  }
+
+  private async joinDirect(code: string, name: string): Promise<JoinResult> {
     const mine = ++this.attempt;
     const ice = await getIceServers();
     if (mine !== this.attempt) return { ok: false, error: 'Cancelled.' };
@@ -257,7 +345,7 @@ export class Net {
         if (!r.ok) this.teardown();
         resolve(r);
       };
-      let timer = setTimeout(() => finish({ ok: false, error: SERVER_UNREACHABLE }), CONNECT_TIMEOUT_MS);
+      let timer = setTimeout(() => finish({ ok: false, error: SERVER_UNREACHABLE }), QUICK_TIMEOUT_MS);
 
       p.on('open', () => {
         if (this.peer !== p) return;
@@ -271,28 +359,7 @@ export class Net {
           this.dispatch('status', 'Joining...');
           conn.send({ ev: 'joinRoom', ack: 1, name });
         });
-        conn.on('data', (raw) => {
-          const msg = raw as any;
-          if (!msg || typeof msg !== 'object') return;
-          if (msg.ack) {
-            if (msg.res?.ok) {
-              this.mode = 'client';
-              this.localId = p.id;
-            }
-            return finish(msg.res || { ok: false, error: 'Unexpected reply from the host.' });
-          }
-          if (!msg.ev || this.mode !== 'client') return;
-          this.dispatch(msg.ev, msg.data);
-        });
-        conn.on('close', () => {
-          if (this.hostConn !== conn) return;
-          if (this.mode === 'client') {
-            this.teardown();
-            this.dispatch('disconnect', 'The host left, so the room has closed.');
-            return;
-          }
-          finish({ ok: false, error: HOST_UNREACHABLE });
-        });
+        this.wireHostConn(conn, () => p.id, finish);
       });
       p.on('error', (err: any) => {
         if (this.peer !== p) return;
