@@ -237,7 +237,8 @@ export class UI {
 
   /** the name you've typed (remembered on this device), or '' */
   private myName() {
-    try { return (localStorage.getItem(NAME_KEY) || '').trim().slice(0, 16); } catch { return ''; }
+    // (or, opened from a Workmates space, your name there: `?name=`)
+    try { return (localStorage.getItem(NAME_KEY) || new URLSearchParams(location.search).get('name') || '').trim().slice(0, 16); } catch { return ''; }
   }
 
   /**
