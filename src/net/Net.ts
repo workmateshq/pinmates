@@ -16,7 +16,7 @@
  */
 import Peer from 'peerjs';
 import { GameRoom, generateRoomCode, type LobbyPayload, type Msg } from './Room';
-import { RelayHost, connectRelayGuest, type Conn } from './Relay';
+import { RelayHost, connectRelayGuest, turnCredentialsUrl, type Conn } from './Relay';
 
 const PEER_PREFIX = 'pinmates-v1-';
 const CONNECT_TIMEOUT_MS = 12000;
@@ -31,8 +31,9 @@ const HOST_UNREACHABLE =
 
 /**
  * Relay (TURN) server for players whose networks block direct connections: a
- * URL returning a JSON array of RTCIceServer objects (mates-relay can serve
- * one). Empty for now, so direct connections only, same as Roast Royale.
+ * URL returning a JSON array of RTCIceServer objects. Empty means Workmates'
+ * own (/mates-turn, next to its relay), which answers [] until its TURN server
+ * is set up; then direct connections only, as before.
  */
 const TURN_CREDENTIALS_URL = '';
 
@@ -47,15 +48,19 @@ export type JoinResult = ({ ok: true; playerId: string } & LobbyPayload) | { ok:
 type Handler = (data: any) => void;
 
 let iceServersPromise: Promise<RTCIceServer[]> | null = null;
+let iceServersAt = 0;
+/** TURN logins last 6 hours: fetch fresh ones once these are an hour old */
+const ICE_REFRESH_MS = 60 * 60 * 1000;
 function getIceServers(): Promise<RTCIceServer[]> {
-  if (iceServersPromise) return iceServersPromise;
+  if (iceServersPromise && Date.now() - iceServersAt < ICE_REFRESH_MS) return iceServersPromise;
+  iceServersAt = Date.now();
   iceServersPromise = (async () => {
     const stun: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
-    if (!TURN_CREDENTIALS_URL) return stun;
+    const url = TURN_CREDENTIALS_URL || turnCredentialsUrl();
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(TURN_CREDENTIALS_URL, { signal: controller.signal });
+      const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
       const relays = await res.json();
       return Array.isArray(relays) ? [...stun, ...relays] : stun;
